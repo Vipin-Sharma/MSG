@@ -332,7 +332,7 @@ class NamingConventionsTest {
         assertThat(NamingConventions.setterMethodName("")).isEqualTo("set");
         assertThat(NamingConventions.daoMethodName("", "Customer")).isEqualTo("Customer");
         assertThat(NamingConventions.controllerMethodName("get", "")).isEqualTo("getDataFor");
-        assertThat(NamingConventions.parameterName("")).isEqualTo("");
+        assertThat(NamingConventions.parameterName("")).isEmpty();
     }
 
     @Test
@@ -340,7 +340,7 @@ class NamingConventionsTest {
         // Test whitespace strings in methods - CaseUtils will transform whitespace
         assertThat(NamingConventions.getterMethodName("   ")).isEqualTo("get");
         assertThat(NamingConventions.setterMethodName("   ")).isEqualTo("set");
-        assertThat(NamingConventions.parameterName("   ")).isEqualTo("");
+        assertThat(NamingConventions.parameterName("   ")).isEmpty();
     }
 
     // ============================= CONSTRUCTOR TESTS =================================
@@ -355,7 +355,9 @@ class NamingConventionsTest {
         Exception exception = assertThrows(Exception.class, constructor::newInstance);
         
         // The actual exception will be InvocationTargetException wrapping UnsupportedOperationException
-        assertThat(exception.getCause()).isInstanceOf(UnsupportedOperationException.class);
-        assertThat(exception.getCause().getMessage()).contains("This is a utility class and cannot be instantiated");
+        Throwable cause = exception.getCause();
+        assertThat(cause)
+            .isInstanceOf(UnsupportedOperationException.class)
+            .hasMessageContaining("This is a utility class and cannot be instantiated");
     }
 }

@@ -1,8 +1,14 @@
 package com.jfeatures.msg.codegen.jdbc;
 
 import com.jfeatures.msg.codegen.dbmetadata.ColumnMetadata;
+import lombok.extern.slf4j.Slf4j;
 
-public class JdbcMethodSelector {
+@Slf4j
+public final class JdbcMethodSelector {
+
+    private JdbcMethodSelector() {
+        throw new UnsupportedOperationException("This is a utility class and cannot be instantiated");
+    }
     
     public static String selectJdbcGetterMethodFor(ColumnMetadata databaseColumnDefinition) {
         if (databaseColumnDefinition == null) {
@@ -28,8 +34,8 @@ public class JdbcMethodSelector {
             case "binary", "varbinary", "image" -> "getBytes";
             default -> {
                 // Log the unknown type for debugging
-                System.err.println("Warning: Unknown column type '" + columnTypeName + "' for column '" + 
-                    databaseColumnDefinition.getColumnName() + "', defaulting to getString");
+                log.warn("Unknown column type '{}' for column '{}', defaulting to getString",
+                    columnTypeName, databaseColumnDefinition.getColumnName());
                 yield "getString";
             }
         };

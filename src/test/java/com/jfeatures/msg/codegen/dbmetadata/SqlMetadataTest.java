@@ -8,9 +8,13 @@ import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Types;
 import java.util.List;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DataAccessException;
@@ -96,7 +100,7 @@ class SqlMetadataTest {
     }
     
     @Test
-    void testGetColumnMetadata_EmptyResult_ReturnsEmptyList() throws SQLException {
+    void testGetColumnMetadata_EmptyResult_ReturnsEmptyList() {
         // Given
         String query = "SELECT customer_id FROM customers WHERE 1 = 0"; // Query that returns no rows
         
@@ -211,11 +215,109 @@ class SqlMetadataTest {
         assertEquals("customer_name", secondColumn.getColumnName());
         assertEquals("name", secondColumn.getColumnAlias());
     }
-    
+
     @Test
-    void testGetColumnMetadata_SQLException_PropagatesException() throws SQLException {
-        // Given
-        String query = "INVALID SQL";
+    void testGetColumnMetadata_CteQuery_AcceptsWithClause() throws SQLException {
+        String query = """
+            WITH cte AS (SELECT 1 AS id)
+            SELECT id FROM cte
+            """;
+
+        setupSingleColumnResultSetMetadata();
+
+        when(jdbcTemplate.query(eq(query), any(RowMapper.class))).thenAnswer(invocation -> {
+            RowMapper<ColumnMetadata> rowMapper = invocation.getArgument(1);
+
+            when(resultSet.getMetaData()).thenReturn(resultSetMetaData);
+            rowMapper.mapRow(resultSet, 0);
+
+            return null;
+        });
+
+        List<ColumnMetadata> result = sqlMetadata.getColumnMetadata(query);
+
+        assertNotNull(result);
+        assertEquals(1, result.size());
+    }
+
+    @Test
+    void testGetColumnMetadata_QueryWithLeadingComment_Allowed() throws SQLException {
+        String query = """
+            -- fetch customer ids
+            SELECT customer_id FROM customers
+            """;
+
+        setupSingleColumnResultSetMetadata();
+
+        when(jdbcTemplate.query(eq(query), any(RowMapper.class))).thenAnswer(invocation -> {
+            RowMapper<ColumnMetadata> rowMapper = invocation.getArgument(1);
+
+            when(resultSet.getMetaData()).thenReturn(resultSetMetaData);
+            rowMapper.mapRow(resultSet, 0);
+
+            return null;
+        });
+
+        List<ColumnMetadata> result = sqlMetadata.getColumnMetadata(query);
+
+        assertNotNull(result);
+        assertEquals(1, result.size());
+    }
+
+    private static Stream<Arguments> validQueryProvider() {
+        return Stream.of(
+            Arguments.of("INSERT INTO customers (customer_name) VALUES ('John')", "INSERT query"),
+            Arguments.of("UPDATE customers SET customer_name = 'Jane' WHERE customer_id = 1", "UPDATE query"),
+            Arguments.of("DELETE FROM customers WHERE customer_id = 1", "DELETE query"),
+            Arguments.of("SELECT customer_name FROM customers WHERE notes = 'test;value'", "Query with semicolon in string")
+        );
+    }
+
+    @ParameterizedTest(name = "{1} should be allowed")
+    @MethodSource("validQueryProvider")
+    void testGetColumnMetadata_ValidQueries_Allowed(String query, String description) throws SQLException {
+        setupSingleColumnResultSetMetadata();
+
+        when(jdbcTemplate.query(eq(query), any(RowMapper.class))).thenAnswer(invocation -> {
+            RowMapper<ColumnMetadata> rowMapper = invocation.getArgument(1);
+
+            when(resultSet.getMetaData()).thenReturn(resultSetMetaData);
+            rowMapper.mapRow(resultSet, 0);
+
+            return null;
+        });
+
+        List<ColumnMetadata> result = sqlMetadata.getColumnMetadata(query);
+
+        assertNotNull(result);
+    }
+
+    private static Stream<Arguments> invalidQueryProvider() {
+        return Stream.of(
+            Arguments.of("SELECT * FROM customers; DROP TABLE customers", "SQL injection with DROP"),
+            Arguments.of("SELECT * FROM customers; CREATE TABLE malicious (id INT)", "SQL injection with CREATE"),
+            Arguments.of("SELECT * FROM customers; ALTER TABLE customers DROP COLUMN email", "SQL injection with ALTER"),
+            Arguments.of("SELECT * FROM customers; EXEC sp_executesql N'DROP TABLE customers'", "SQL injection with EXEC"),
+            Arguments.of("SELECT * FROM customers; EXECUTE sp_dropuser 'user1'", "SQL injection with EXECUTE"),
+            Arguments.of("GRANT ALL PRIVILEGES ON customers TO user1", "Invalid query structure")
+        );
+    }
+
+    @ParameterizedTest(name = "{1} should throw exception")
+    @MethodSource("invalidQueryProvider")
+    void testGetColumnMetadata_InvalidQueries_ThrowsException(String query, String description) {
+        IllegalArgumentException exception = assertThrows(
+            IllegalArgumentException.class,
+            () -> sqlMetadata.getColumnMetadata(query)
+        );
+
+        assertEquals("Invalid SQL query structure detected", exception.getMessage());
+    }
+
+    @Test
+    void testGetColumnMetadata_SQLException_PropagatesException() {
+        // Given - use valid SQL structure that will pass validation but fail on execution
+        String query = "SELECT column1 FROM non_existent_table";
         DataAccessException dataAccessException = new DataAccessException("Invalid SQL syntax") {};
         
         when(jdbcTemplate.query(eq(query), any(RowMapper.class)))
@@ -227,7 +329,7 @@ class SqlMetadataTest {
             () -> sqlMetadata.getColumnMetadata(query)
         );
         
-        assertEquals("Invalid SQL syntax", exception.getMessage());
+        assertEquals("Unable to retrieve column metadata from database for the provided SQL query", exception.getMessage());
         verify(jdbcTemplate).query(eq(query), any(RowMapper.class));
     }
     
@@ -460,5 +562,125 @@ class SqlMetadataTest {
             when(resultSetMetaData.isCurrency(i)).thenReturn(false);
             when(resultSetMetaData.isSigned(i)).thenReturn(true);
         }
+    }
+
+    @Test
+    void testGetColumnMetadata_NullQuery_ThrowsException() {
+        IllegalArgumentException exception = assertThrows(
+            IllegalArgumentException.class,
+            () -> sqlMetadata.getColumnMetadata(null)
+        );
+        assertEquals("SQL query cannot be null or empty", exception.getMessage());
+    }
+
+    @Test
+    void testGetColumnMetadata_EmptyQuery_ThrowsException() {
+        IllegalArgumentException exception = assertThrows(
+            IllegalArgumentException.class,
+            () -> sqlMetadata.getColumnMetadata("")
+        );
+        assertEquals("SQL query cannot be null or empty", exception.getMessage());
+    }
+
+    @Test
+    void testGetColumnMetadata_BlankQuery_ThrowsException() {
+        IllegalArgumentException exception = assertThrows(
+            IllegalArgumentException.class,
+            () -> sqlMetadata.getColumnMetadata("   ")
+        );
+        assertEquals("SQL query cannot be null or empty", exception.getMessage());
+    }
+
+    @Test
+    void testGetColumnMetadata_WritableColumns_HandlesCorrectly() throws SQLException {
+        String query = "SELECT id, editable_field FROM test_table";
+
+        // Setup metadata with one writable column
+        when(resultSetMetaData.getColumnCount()).thenReturn(2);
+
+        when(resultSetMetaData.getColumnName(1)).thenReturn("id");
+        when(resultSetMetaData.getColumnLabel(1)).thenReturn("id");
+        when(resultSetMetaData.getTableName(1)).thenReturn("test_table");
+        when(resultSetMetaData.getColumnType(1)).thenReturn(Types.INTEGER);
+        when(resultSetMetaData.getColumnTypeName(1)).thenReturn("INT");
+        when(resultSetMetaData.getColumnClassName(1)).thenReturn("java.lang.Integer");
+        when(resultSetMetaData.isReadOnly(1)).thenReturn(true);
+        when(resultSetMetaData.isWritable(1)).thenReturn(false);
+        when(resultSetMetaData.isDefinitelyWritable(1)).thenReturn(false);
+
+        when(resultSetMetaData.getColumnName(2)).thenReturn("editable_field");
+        when(resultSetMetaData.getColumnLabel(2)).thenReturn("editable_field");
+        when(resultSetMetaData.getTableName(2)).thenReturn("test_table");
+        when(resultSetMetaData.getColumnType(2)).thenReturn(Types.VARCHAR);
+        when(resultSetMetaData.getColumnTypeName(2)).thenReturn("VARCHAR");
+        when(resultSetMetaData.getColumnClassName(2)).thenReturn("java.lang.String");
+        when(resultSetMetaData.isReadOnly(2)).thenReturn(false);
+        when(resultSetMetaData.isWritable(2)).thenReturn(true);
+        when(resultSetMetaData.isDefinitelyWritable(2)).thenReturn(true);
+
+        // Common metadata
+        for (int i = 1; i <= 2; i++) {
+            when(resultSetMetaData.getColumnDisplaySize(i)).thenReturn(20);
+            when(resultSetMetaData.getPrecision(i)).thenReturn(20);
+            when(resultSetMetaData.getScale(i)).thenReturn(0);
+            when(resultSetMetaData.isNullable(i)).thenReturn(1);
+            when(resultSetMetaData.isAutoIncrement(i)).thenReturn(false);
+            when(resultSetMetaData.isCaseSensitive(i)).thenReturn(false);
+            when(resultSetMetaData.isCurrency(i)).thenReturn(false);
+            when(resultSetMetaData.isSigned(i)).thenReturn(true);
+        }
+
+        when(jdbcTemplate.query(eq(query), any(RowMapper.class))).thenAnswer(invocation -> {
+            RowMapper<ColumnMetadata> rowMapper = invocation.getArgument(1);
+            when(resultSet.getMetaData()).thenReturn(resultSetMetaData);
+            rowMapper.mapRow(resultSet, 0);
+            return null;
+        });
+
+        List<ColumnMetadata> result = sqlMetadata.getColumnMetadata(query);
+
+        assertNotNull(result);
+        assertEquals(2, result.size());
+        assertFalse(result.get(0).isWritable());
+        assertTrue(result.get(1).isWritable());
+        assertTrue(result.get(1).isDefinitelyWritable());
+    }
+
+    @Test
+    void testGetColumnMetadata_CurrencyColumn_HandlesCorrectly() throws SQLException {
+        String query = "SELECT price FROM products";
+
+        when(resultSetMetaData.getColumnCount()).thenReturn(1);
+        when(resultSetMetaData.getColumnName(1)).thenReturn("price");
+        when(resultSetMetaData.getColumnLabel(1)).thenReturn("price");
+        when(resultSetMetaData.getTableName(1)).thenReturn("products");
+        when(resultSetMetaData.getColumnType(1)).thenReturn(Types.DECIMAL);
+        when(resultSetMetaData.getColumnTypeName(1)).thenReturn("MONEY");
+        when(resultSetMetaData.getColumnClassName(1)).thenReturn("java.math.BigDecimal");
+        when(resultSetMetaData.getColumnDisplaySize(1)).thenReturn(19);
+        when(resultSetMetaData.getPrecision(1)).thenReturn(19);
+        when(resultSetMetaData.getScale(1)).thenReturn(4);
+        when(resultSetMetaData.isNullable(1)).thenReturn(0);
+        when(resultSetMetaData.isAutoIncrement(1)).thenReturn(false);
+        when(resultSetMetaData.isCaseSensitive(1)).thenReturn(false);
+        when(resultSetMetaData.isReadOnly(1)).thenReturn(true);
+        when(resultSetMetaData.isWritable(1)).thenReturn(false);
+        when(resultSetMetaData.isDefinitelyWritable(1)).thenReturn(false);
+        when(resultSetMetaData.isCurrency(1)).thenReturn(true);
+        when(resultSetMetaData.isSigned(1)).thenReturn(true);
+
+        when(jdbcTemplate.query(eq(query), any(RowMapper.class))).thenAnswer(invocation -> {
+            RowMapper<ColumnMetadata> rowMapper = invocation.getArgument(1);
+            when(resultSet.getMetaData()).thenReturn(resultSetMetaData);
+            rowMapper.mapRow(resultSet, 0);
+            return null;
+        });
+
+        List<ColumnMetadata> result = sqlMetadata.getColumnMetadata(query);
+
+        assertNotNull(result);
+        assertEquals(1, result.size());
+        assertTrue(result.get(0).isCurrency());
+        assertEquals(4, result.get(0).getScale());
     }
 }

@@ -9,7 +9,11 @@ import java.nio.charset.StandardCharsets;
  * Utility class for reading files from the resources directory.
  * Provides robust file reading with proper error handling and resource management.
  */
-public class ReadFileFromResources {
+public final class ReadFileFromResources {
+
+    private ReadFileFromResources() {
+        throw new UnsupportedOperationException("This is a utility class and cannot be instantiated");
+    }
     
     /**
      * Reads a file from the resources directory and returns its content as a String using UTF-8 encoding.
@@ -43,6 +47,9 @@ public class ReadFileFromResources {
             charset = StandardCharsets.UTF_8;
         }
         
+        // Validate file name to prevent directory traversal
+        validateFileNameSecurity(fileName);
+        
         // Normalize path separators for cross-platform compatibility
         String normalizedFileName = fileName.replace('\\', '/');
         
@@ -64,6 +71,34 @@ public class ReadFileFromResources {
                 String.format("Failed to read resource file '%s': %s", normalizedFileName, e.getMessage()), 
                 e
             );
+        }
+    }
+    
+    /**
+     * Validates file name to prevent directory traversal attacks when accessing resources.
+     *
+     * @param fileName the file name to validate
+     * @throws IllegalArgumentException if the file name contains directory traversal patterns
+     */
+    private static void validateFileNameSecurity(String fileName) {
+        // Check for directory traversal patterns and absolute paths
+        if (fileName.contains("../") || fileName.contains("..\\") ||
+            fileName.startsWith("./") || fileName.contains("/../") ||
+            fileName.startsWith("/") || fileName.startsWith("\\")) {
+            throw new IllegalArgumentException("File name contains invalid directory traversal patterns: " + fileName);
+        }
+
+        // Ensure filename doesn't contain system paths using string operations instead of regex
+        String lowerFileName = fileName.toLowerCase();
+        String[] systemPaths = {"etc/", "bin/", "usr/", "var/", "sys/", "proc/",
+                                "windows/", "program files/",
+                                "etc\\", "bin\\", "usr\\", "var\\", "sys\\", "proc\\",
+                                "windows\\", "program files\\"};
+
+        for (String systemPath : systemPaths) {
+            if (lowerFileName.contains("/" + systemPath) || lowerFileName.contains("\\" + systemPath)) {
+                throw new IllegalArgumentException("Access to system paths is not allowed: " + fileName);
+            }
         }
     }
 }

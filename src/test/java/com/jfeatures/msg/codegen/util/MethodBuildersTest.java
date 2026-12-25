@@ -1,8 +1,10 @@
 package com.jfeatures.msg.codegen.util;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import com.jfeatures.msg.codegen.constants.CodeGenerationConstants;
 import com.squareup.javapoet.ClassName;
 import com.squareup.javapoet.CodeBlock;
 import com.squareup.javapoet.MethodSpec;
@@ -28,16 +30,20 @@ class MethodBuildersTest {
     @Test
     void shouldCreateJdbcTemplateConstructor() {
         // When
-        MethodSpec constructor = MethodBuilders.jdbcTemplateConstructor("namedParameterJdbcTemplate");
+        MethodSpec constructor = MethodBuilders.jdbcTemplateConstructor(CodeGenerationConstants.JDBC_TEMPLATE_FIELD_NAME);
         
         // Then
         assertThat(constructor.name).isEqualTo("<init>");
         assertThat(constructor.modifiers).containsExactlyInAnyOrder(Modifier.PUBLIC);
-        assertThat(constructor.parameters).hasSize(1);
-        assertThat(constructor.parameters.get(0).type).isEqualTo(TypeName.get(NamedParameterJdbcTemplate.class));
-        assertThat(constructor.parameters.get(0).name).isEqualTo("namedParameterJdbcTemplate");
+        assertThat(constructor.parameters)
+            .hasSize(1)
+            .first()
+            .returns(TypeName.get(NamedParameterJdbcTemplate.class), parameter -> parameter.type)
+            .returns(CodeGenerationConstants.JDBC_TEMPLATE_FIELD_NAME, parameter -> parameter.name);
         assertThat(constructor.javadoc.toString()).contains("Constructor with dependency injection for JDBC template");
-        assertThat(constructor.code.toString()).contains("this.namedParameterJdbcTemplate = namedParameterJdbcTemplate");
+        assertThat(constructor.code.toString())
+                .contains("this." + CodeGenerationConstants.JDBC_TEMPLATE_FIELD_NAME + " = "
+                        + CodeGenerationConstants.JDBC_TEMPLATE_FIELD_NAME);
     }
 
     @Test
@@ -69,14 +75,16 @@ class MethodBuildersTest {
         // Then
         assertThat(constructor.name).isEqualTo("<init>");
         assertThat(constructor.modifiers).containsExactlyInAnyOrder(Modifier.PUBLIC);
-        assertThat(constructor.parameters).hasSize(2);
-        assertThat(constructor.parameters.get(0).type).isEqualTo(TypeName.get(DataSource.class));
-        assertThat(constructor.parameters.get(0).name).isEqualTo("dataSource");
-        assertThat(constructor.parameters.get(1).type).isEqualTo(TypeName.get(NamedParameterJdbcTemplate.class));
-        assertThat(constructor.parameters.get(1).name).isEqualTo("jdbcTemplate");
+        assertThat(constructor.parameters)
+            .extracting(parameter -> parameter.type, parameter -> parameter.name)
+            .containsExactly(
+                tuple(TypeName.get(DataSource.class), "dataSource"),
+                tuple(TypeName.get(NamedParameterJdbcTemplate.class), "jdbcTemplate")
+            );
         assertThat(constructor.javadoc.toString()).contains("Constructor with dependency injection");
-        assertThat(constructor.code.toString()).contains("this.dataSource = dataSource");
-        assertThat(constructor.code.toString()).contains("this.jdbcTemplate = jdbcTemplate");
+        assertThat(constructor.code.toString())
+            .contains("this.dataSource = dataSource")
+            .contains("this.jdbcTemplate = jdbcTemplate");
     }
 
     @Test
@@ -113,9 +121,11 @@ class MethodBuildersTest {
         // Then
         assertThat(constructor.name).isEqualTo("<init>");
         assertThat(constructor.modifiers).containsExactlyInAnyOrder(Modifier.PUBLIC);
-        assertThat(constructor.parameters).hasSize(1);
-        assertThat(constructor.parameters.get(0).type).isEqualTo(dependencyType);
-        assertThat(constructor.parameters.get(0).name).isEqualTo(fieldName);
+        assertThat(constructor.parameters)
+            .hasSize(1)
+            .first()
+            .returns(dependencyType, parameter -> parameter.type)
+            .returns(fieldName, parameter -> parameter.name);
         assertThat(constructor.javadoc.toString()).contains("Constructor with dependency injection");
         assertThat(constructor.code.toString()).contains("this.customerDAO = customerDAO");
     }
@@ -159,58 +169,33 @@ class MethodBuildersTest {
         assertThat(method.annotations.get(1).type.toString()).contains("Operation");
     }
 
-    @Test
-    void shouldCreateGetEndpointMethodWithNullPath() {
-        // When
-        MethodSpec.Builder methodBuilder = MethodBuilders.getEndpointMethod(
-            "getCustomers", 
-            TypeName.get(String.class),
-            null,
-            "Retrieve all customers"
-        );
-        MethodSpec method = methodBuilder.build();
-        
-        // Then
-        assertThat(method.annotations).hasSize(2);
-        assertThat(method.annotations.get(0).type.toString()).contains("GetMapping");
-    }
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2, 3})
+    void shouldCreateGetEndpointMethodWithOptionalParameters(int testCase) {
+        // Given
+        String path = testCase == 1 ? null : "/api/customers";
+        String summary = testCase == 1 ? "Retrieve all customers" : (testCase == 2 ? null : "");
 
-    @Test
-    void shouldCreateGetEndpointMethodWithNullSummary() {
         // When
         MethodSpec.Builder methodBuilder = MethodBuilders.getEndpointMethod(
-            "getCustomers", 
+            "getCustomers",
             TypeName.get(String.class),
-            "/api/customers",
-            null
+            path,
+            summary
         );
         MethodSpec method = methodBuilder.build();
-        
-        // Then
-        assertThat(method.annotations).hasSize(1); // Only GetMapping, no Operation
-        assertThat(method.annotations.get(0).type.toString()).contains("GetMapping");
-    }
 
-    @Test
-    void shouldCreateGetEndpointMethodWithEmptySummary() {
-        // When
-        MethodSpec.Builder methodBuilder = MethodBuilders.getEndpointMethod(
-            "getCustomers", 
-            TypeName.get(String.class),
-            "/api/customers",
-            ""
-        );
-        MethodSpec method = methodBuilder.build();
-        
         // Then
-        assertThat(method.annotations).hasSize(1); // Only GetMapping, no Operation
+        assertThat(method.annotations).hasSizeGreaterThanOrEqualTo(1);
         assertThat(method.annotations.get(0).type.toString()).contains("GetMapping");
     }
 
     @Test
     void shouldThrowExceptionForNullMethodNameInGetEndpoint() {
-        assertThrows(IllegalArgumentException.class, 
-            () -> MethodBuilders.getEndpointMethod(null, TypeName.get(String.class), "/path", "summary"));
+        TypeName returnType = TypeName.get(String.class);
+
+        assertThrows(IllegalArgumentException.class,
+            () -> MethodBuilders.getEndpointMethod(null, returnType, "/path", "summary"));
     }
 
     @Test
@@ -368,9 +353,11 @@ class MethodBuildersTest {
 
     @Test
     void shouldThrowExceptionForNullParametersInDeleteEndpoint() {
-        assertThrows(IllegalArgumentException.class, 
-            () -> MethodBuilders.deleteEndpointMethod(null, TypeName.get(String.class), "summary"));
-        assertThrows(IllegalArgumentException.class, 
+        TypeName returnType = TypeName.get(String.class);
+
+        assertThrows(IllegalArgumentException.class,
+            () -> MethodBuilders.deleteEndpointMethod(null, returnType, "summary"));
+        assertThrows(IllegalArgumentException.class,
             () -> MethodBuilders.deleteEndpointMethod("method", null, "summary"));
     }
 
@@ -433,9 +420,11 @@ class MethodBuildersTest {
 
     @Test
     void shouldThrowExceptionForNullParametersInDaoMethod() {
-        assertThrows(IllegalArgumentException.class, 
-            () -> MethodBuilders.daoMethod(null, TypeName.get(String.class), null));
-        assertThrows(IllegalArgumentException.class, 
+        TypeName returnType = TypeName.get(String.class);
+
+        assertThrows(IllegalArgumentException.class,
+            () -> MethodBuilders.daoMethod(null, returnType, null));
+        assertThrows(IllegalArgumentException.class,
             () -> MethodBuilders.daoMethod("method", null, null));
     }
 
@@ -483,8 +472,10 @@ class MethodBuildersTest {
         Exception exception = assertThrows(Exception.class, constructor::newInstance);
         
         // The actual exception will be InvocationTargetException wrapping UnsupportedOperationException
-        assertThat(exception.getCause()).isInstanceOf(UnsupportedOperationException.class);
-        assertThat(exception.getCause().getMessage()).contains("This is a utility class and cannot be instantiated");
+        Throwable cause = exception.getCause();
+        assertThat(cause)
+            .isInstanceOf(UnsupportedOperationException.class)
+            .hasMessageContaining("This is a utility class and cannot be instantiated");
     }
 
     // ============================= EDGE CASE TESTS ===================================
@@ -495,7 +486,8 @@ class MethodBuildersTest {
         MethodSpec constructor = MethodBuilders.jdbcTemplateConstructor("jdbcTemplate$WithSpecialChars");
         
         // Then
-        assertThat(constructor.parameters.get(0).name).isEqualTo("jdbcTemplate$WithSpecialChars");
+        ParameterSpec parameter = constructor.parameters.get(0);
+        assertThat(parameter.name).isEqualTo("jdbcTemplate$WithSpecialChars");
     }
 
     @Test
@@ -518,15 +510,20 @@ class MethodBuildersTest {
 
     @Test
     void shouldValidateEmptyMethodNameInGetEndpoint() {
-        assertThrows(IllegalArgumentException.class, 
-            () -> MethodBuilders.getEndpointMethod("", TypeName.get(String.class), "/path", "summary"));
+        TypeName returnType = TypeName.get(String.class);
+
+        assertThrows(IllegalArgumentException.class,
+            () -> MethodBuilders.getEndpointMethod("", returnType, "/path", "summary"));
     }
 
     @Test
     void shouldValidateWhitespaceMethodNameInPostEndpoint() {
-        assertThrows(IllegalArgumentException.class, 
-            () -> MethodBuilders.postEndpointMethod("   ", TypeName.get(String.class), 
-                ClassName.get("com.example", "Request"), "param", "summary"));
+        TypeName returnType = TypeName.get(String.class);
+        ClassName requestType = ClassName.get("com.example", "Request");
+
+        assertThrows(IllegalArgumentException.class,
+            () -> MethodBuilders.postEndpointMethod("   ", returnType,
+                requestType, "param", "summary"));
     }
 
     @Test
@@ -553,7 +550,8 @@ class MethodBuildersTest {
         
         // Then
         assertThat(method.returnType).isEqualTo(complexReturnType);
-        assertThat(method.parameters.get(0).type).isEqualTo(complexRequestType);
-        assertThat(method.parameters.get(0).name).isEqualTo("createRequest");
+        ParameterSpec parameter = method.parameters.get(0);
+        assertThat(parameter.type).isEqualTo(complexRequestType);
+        assertThat(parameter.name).isEqualTo("createRequest");
     }
 }

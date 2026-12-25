@@ -3,3 +3,6 @@
 # Generated test output
 test_output/
 output/
+# Windows temp files
+C:\\Windows\\Temp/
+**/C:\\Windows\\Temp/**

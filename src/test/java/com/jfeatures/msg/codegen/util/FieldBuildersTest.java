@@ -3,6 +3,7 @@ package com.jfeatures.msg.codegen.util;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import com.jfeatures.msg.codegen.constants.CodeGenerationConstants;
 import com.jfeatures.msg.codegen.dbmetadata.ColumnMetadata;
 import com.squareup.javapoet.ClassName;
 import com.squareup.javapoet.FieldSpec;
@@ -30,10 +31,10 @@ class FieldBuildersTest {
     @Test
     void shouldCreateJdbcTemplateField() {
         // When
-        FieldSpec field = FieldBuilders.jdbcTemplateField("namedParameterJdbcTemplate");
-        
+        FieldSpec field = FieldBuilders.jdbcTemplateField(CodeGenerationConstants.JDBC_TEMPLATE_FIELD_NAME);
+
         // Then
-        assertThat(field.name).isEqualTo("namedParameterJdbcTemplate");
+        assertThat(field.name).isEqualTo(CodeGenerationConstants.JDBC_TEMPLATE_FIELD_NAME);
         assertThat(field.type).isEqualTo(TypeName.get(NamedParameterJdbcTemplate.class));
         assertThat(field.modifiers).containsExactlyInAnyOrder(Modifier.PRIVATE, Modifier.FINAL);
     }
@@ -116,9 +117,10 @@ class FieldBuildersTest {
         FieldSpec field = FieldBuilders.sqlField(multiLineSql, "SELECT_SQL");
         
         // Then
-        assertThat(field.initializer.toString()).contains("SELECT c.id, c.name, c.email");
-        assertThat(field.initializer.toString()).contains("FROM customer c");
-        assertThat(field.initializer.toString()).contains("WHERE c.id = :id");
+        assertThat(field.initializer.toString())
+            .contains("SELECT c.id, c.name, c.email")
+            .contains("FROM customer c")
+            .contains("WHERE c.id = :id");
     }
 
     @Test
@@ -186,8 +188,9 @@ class FieldBuildersTest {
         assertThat(field.name).isEqualTo(expectedFieldName);
         assertThat(field.type).isEqualTo(TypeName.get(expectedType));
         assertThat(field.modifiers).containsExactlyInAnyOrder(Modifier.PRIVATE);
-        assertThat(field.javadoc.toString()).contains("Database column: " + columnName);
-        assertThat(field.javadoc.toString()).contains("Type: " + columnType);
+        assertThat(field.javadoc.toString())
+            .contains("Database column: " + columnName)
+            .contains("Type: " + columnType);
     }
 
     static Stream<Arguments> provideDtoFieldArguments() {
@@ -339,8 +342,10 @@ class FieldBuildersTest {
         Exception exception = assertThrows(Exception.class, constructor::newInstance);
         
         // The actual exception will be InvocationTargetException wrapping UnsupportedOperationException
-        assertThat(exception.getCause()).isInstanceOf(UnsupportedOperationException.class);
-        assertThat(exception.getCause().getMessage()).contains("This is a utility class and cannot be instantiated");
+        Throwable cause = exception.getCause();
+        assertThat(cause)
+            .isInstanceOf(UnsupportedOperationException.class)
+            .hasMessageContaining("This is a utility class and cannot be instantiated");
     }
 
     // ============================= HELPER METHODS ====================================
@@ -373,14 +378,15 @@ class FieldBuildersTest {
     @Test
     void shouldHandleWhitespaceStringValidation() {
         // All these should throw IllegalArgumentException for whitespace-only strings
-        assertThrows(IllegalArgumentException.class, 
+        assertThrows(IllegalArgumentException.class,
             () -> FieldBuilders.sqlField("   ", "fieldName"));
-        assertThrows(IllegalArgumentException.class, 
+        assertThrows(IllegalArgumentException.class,
             () -> FieldBuilders.sqlField("SELECT * FROM test", "   "));
-        assertThrows(IllegalArgumentException.class, 
+        assertThrows(IllegalArgumentException.class,
             () -> FieldBuilders.dataSourceField("\t\n"));
-        assertThrows(IllegalArgumentException.class, 
-            () -> FieldBuilders.daoField(TypeName.get(String.class), "   "));
+        TypeName stringType = TypeName.get(String.class);
+        assertThrows(IllegalArgumentException.class,
+            () -> FieldBuilders.daoField(stringType, "   "));
     }
 
     @Test

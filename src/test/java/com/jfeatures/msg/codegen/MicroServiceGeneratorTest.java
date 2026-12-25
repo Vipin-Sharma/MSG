@@ -12,8 +12,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
 import java.util.concurrent.Callable;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.MockedStatic;
 import picocli.CommandLine;
 
@@ -37,12 +41,13 @@ class MicroServiceGeneratorTest {
         int exitCode = cmd.execute("--help");
 
         // Then
-        assertThat(exitCode).isEqualTo(0);
+        assertThat(exitCode).isZero();
         String output = outContent.toString() + errContent.toString();
-        assertThat(output).contains("Creates a microservice application");
-        assertThat(output).contains("-d, --destination");
-        assertThat(output).contains("-n, --name");
-        assertThat(output).contains("-f, --sql-file");
+        assertThat(output)
+            .contains("Creates a microservice application")
+            .contains("-d, --destination")
+            .contains("-n, --name")
+            .contains("-f, --sql-file");
     }
 
     @Test
@@ -60,7 +65,7 @@ class MicroServiceGeneratorTest {
         int exitCode = cmd.execute("--version");
 
         // Then
-        assertThat(exitCode).isEqualTo(0);
+        assertThat(exitCode).isZero();
         String output = outContent.toString() + errContent.toString();
         assertThat(output).contains("MSG 1.0");
     }
@@ -117,9 +122,12 @@ class MicroServiceGeneratorTest {
         cmd.parseArgs("--destination", tempDir.toString(), "--name", "TestService", "--sql-file", "test.sql");
 
         // Then
-        assertThat(cmd.getParseResult().hasMatchedOption("destination")).isTrue();
-        assertThat(cmd.getParseResult().hasMatchedOption("name")).isTrue();
-        assertThat(cmd.getParseResult().hasMatchedOption("sql-file")).isTrue();
+        assertThat(cmd.getParseResult())
+            .satisfies(parseResult -> {
+                assertThat(parseResult.hasMatchedOption("destination")).isTrue();
+                assertThat(parseResult.hasMatchedOption("name")).isTrue();
+                assertThat(parseResult.hasMatchedOption("sql-file")).isTrue();
+            });
     }
 
     @Test
@@ -155,9 +163,12 @@ class MicroServiceGeneratorTest {
         cmd.parseArgs("-d", tempDir.toString(), "-n", "Customer", "-f", "customer.sql");
 
         // Then
-        assertThat(cmd.getParseResult().hasMatchedOption('d')).isTrue();
-        assertThat(cmd.getParseResult().hasMatchedOption('n')).isTrue();
-        assertThat(cmd.getParseResult().hasMatchedOption('f')).isTrue();
+        assertThat(cmd.getParseResult())
+            .satisfies(parseResult -> {
+                assertThat(parseResult.hasMatchedOption('d')).isTrue();
+                assertThat(parseResult.hasMatchedOption('n')).isTrue();
+                assertThat(parseResult.hasMatchedOption('f')).isTrue();
+            });
     }
 
     @Test
@@ -179,8 +190,9 @@ class MicroServiceGeneratorTest {
         var mainMethod = clazz.getMethod("main", String[].class);
 
         // Then
-        assertThat(mainMethod).isNotNull();
-        assertThat(mainMethod.getReturnType()).isEqualTo(void.class);
+        assertThat(mainMethod)
+            .isNotNull()
+            .returns(void.class, java.lang.reflect.Method::getReturnType);
     }
 
     @Test
@@ -192,8 +204,9 @@ class MicroServiceGeneratorTest {
         var getSqlMethod = clazz.getMethod("getSql", String.class);
 
         // Then
-        assertThat(getSqlMethod).isNotNull();
-        assertThat(getSqlMethod.getReturnType()).isEqualTo(String.class);
+        assertThat(getSqlMethod)
+            .isNotNull()
+            .returns(String.class, java.lang.reflect.Method::getReturnType);
     }
 
     // New tests to improve coverage for call() and validateInputParameters() methods
@@ -236,62 +249,28 @@ class MicroServiceGeneratorTest {
         }
     }
 
-    @Test
-    void testValidateInputParameters_WithNullBusinessName_ThrowsException() {
+    private static Stream<Arguments> invalidBusinessNameProvider() {
+        return Stream.of(
+            Arguments.of("null business name", null),
+            Arguments.of("empty business name", ""),
+            Arguments.of("whitespace business name", "   ")
+        );
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("invalidBusinessNameProvider")
+    void testValidateInputParameters_WithInvalidBusinessName_ThrowsException(String testName, String businessName) {
         // This test covers the validateInputParameters() method which currently has 0% coverage
         MicroServiceGenerator generator = new MicroServiceGenerator();
-        
-        // Set null business name
-        setPrivateField(generator, "businessPurposeName", null);
-        setPrivateField(generator, "destinationDirectory", tempDir.toString());
-        
-        // Should throw IllegalArgumentException
-        assertThrows(IllegalArgumentException.class, () -> {
-            try {
-                generator.call();
-            } catch (IllegalArgumentException e) {
-                assertEquals(ProjectConstants.ERROR_NULL_BUSINESS_NAME, e.getMessage());
-                throw e;
-            }
-        });
-    }
 
-    @Test
-    void testValidateInputParameters_WithEmptyBusinessName_ThrowsException() {
-        MicroServiceGenerator generator = new MicroServiceGenerator();
-        
-        // Set empty business name
-        setPrivateField(generator, "businessPurposeName", "");
+        // Set business name
+        setPrivateField(generator, "businessPurposeName", businessName);
         setPrivateField(generator, "destinationDirectory", tempDir.toString());
-        
-        // Should throw IllegalArgumentException
-        assertThrows(IllegalArgumentException.class, () -> {
-            try {
-                generator.call();
-            } catch (IllegalArgumentException e) {
-                assertEquals(ProjectConstants.ERROR_NULL_BUSINESS_NAME, e.getMessage());
-                throw e;
-            }
-        });
-    }
 
-    @Test
-    void testValidateInputParameters_WithWhitespaceBusinessName_ThrowsException() {
-        MicroServiceGenerator generator = new MicroServiceGenerator();
-        
-        // Set whitespace-only business name
-        setPrivateField(generator, "businessPurposeName", "   ");
-        setPrivateField(generator, "destinationDirectory", tempDir.toString());
-        
         // Should throw IllegalArgumentException
-        assertThrows(IllegalArgumentException.class, () -> {
-            try {
-                generator.call();
-            } catch (IllegalArgumentException e) {
-                assertEquals(ProjectConstants.ERROR_NULL_BUSINESS_NAME, e.getMessage());
-                throw e;
-            }
-        });
+        IllegalArgumentException exception = assertThrows(IllegalArgumentException.class, generator::call);
+
+        assertEquals(ProjectConstants.ERROR_NULL_BUSINESS_NAME, exception.getMessage());
     }
 
     @Test
@@ -303,14 +282,9 @@ class MicroServiceGeneratorTest {
         setPrivateField(generator, "destinationDirectory", null);
         
         // Should throw IllegalArgumentException
-        assertThrows(IllegalArgumentException.class, () -> {
-            try {
-                generator.call();
-            } catch (IllegalArgumentException e) {
-                assertEquals(ProjectConstants.ERROR_NULL_DESTINATION, e.getMessage());
-                throw e;
-            }
-        });
+        IllegalArgumentException exception = assertThrows(IllegalArgumentException.class, generator::call);
+
+        assertEquals(ProjectConstants.ERROR_NULL_DESTINATION, exception.getMessage());
     }
 
     @Test
@@ -322,14 +296,9 @@ class MicroServiceGeneratorTest {
         setPrivateField(generator, "destinationDirectory", "");
         
         // Should throw IllegalArgumentException
-        assertThrows(IllegalArgumentException.class, () -> {
-            try {
-                generator.call();
-            } catch (IllegalArgumentException e) {
-                assertEquals(ProjectConstants.ERROR_NULL_DESTINATION, e.getMessage());
-                throw e;
-            }
-        });
+        IllegalArgumentException exception = assertThrows(IllegalArgumentException.class, generator::call);
+
+        assertEquals(ProjectConstants.ERROR_NULL_DESTINATION, exception.getMessage());
     }
 
     @Test
@@ -341,34 +310,26 @@ class MicroServiceGeneratorTest {
         setPrivateField(generator, "destinationDirectory", tempDir.toString());
         
         // Should throw IllegalArgumentException
-        assertThrows(IllegalArgumentException.class, () -> {
-            try {
-                generator.call();
-            } catch (IllegalArgumentException e) {
-                assertEquals(ProjectConstants.ERROR_INVALID_BUSINESS_NAME, e.getMessage());
-                throw e;
-            }
-        });
+        IllegalArgumentException exception = assertThrows(IllegalArgumentException.class, generator::call);
+
+        assertEquals(ProjectConstants.ERROR_INVALID_BUSINESS_NAME, exception.getMessage());
     }
 
     @Test
-    void testGenerateMicroserviceByType_WithSelectStatement_ReturnsCorrectType() throws Exception {
+    void testGenerateMicroserviceByType_WithSelectStatement_ReturnsCorrectType() {
         // Test the generateMicroserviceByType method indirectly through generateMicroserviceFromSql
         MicroServiceGenerator generator = new MicroServiceGenerator();
         String selectSql = "SELECT id, name FROM customers WHERE id = ?";
         
         // This test will likely fail due to database dependencies, but tests the method logic
-        assertThrows(Exception.class, () -> {
-            generator.generateMicroserviceFromSql(selectSql, "Customer", null);
-        });
+        assertThrows(Exception.class, () ->
+            generator.generateMicroserviceFromSql(selectSql, "Customer", null));
     }
 
     @Test
     void testGetSql_WithNonExistentFileName_ThrowsException() {
         // Test getSql method with nonexistent file
-        assertThrows(IllegalArgumentException.class, () -> {
-            MicroServiceGenerator.getSql("nonexistent.sql");
-        });
+        assertThrows(IllegalArgumentException.class, () -> MicroServiceGenerator.getSql("nonexistent.sql"));
     }
 
     @Test
@@ -466,7 +427,7 @@ class MicroServiceGeneratorTest {
             
             IllegalArgumentException exception = assertThrows(
                 IllegalArgumentException.class,
-                () -> generator.call(),
+                generator::call,
                 "Business name '" + invalidName + "' should be invalid"
             );
             
@@ -485,9 +446,9 @@ class MicroServiceGeneratorTest {
         
         // When - try invalid option
         int exitCode = cmd.execute("--invalid-option");
-        
+
         // Then
-        assertThat(exitCode).isNotEqualTo(0);
+        assertThat(exitCode).isNotZero();
         String errorOutput = errContent.toString();
         assertThat(errorOutput).contains("Unknown option");
     }
@@ -503,9 +464,9 @@ class MicroServiceGeneratorTest {
         
         // When - provide option without required value
         int exitCode = cmd.execute("-d");
-        
+
         // Then
-        assertThat(exitCode).isNotEqualTo(0);
+        assertThat(exitCode).isNotZero();
         String errorOutput = errContent.toString();
         assertThat(errorOutput).contains("Missing required parameter");
     }
@@ -530,7 +491,7 @@ class MicroServiceGeneratorTest {
     }
     
     @Test
-    void testGenerateMicroserviceByType_WithAllSqlTypes_HandlesCorrectly() throws Exception {
+    void testGenerateMicroserviceByType_WithAllSqlTypes_HandlesCorrectly() {
         MicroServiceGenerator generator = new MicroServiceGenerator();
         String businessName = "TestService";
         
@@ -544,14 +505,14 @@ class MicroServiceGeneratorTest {
         
         for (String sql : sqlStatements) {
             // This will likely fail due to database dependencies, but tests the method routing
-            assertThrows(Exception.class, () -> {
-                generator.generateMicroserviceFromSql(sql, businessName, null);
-            }, "Should throw exception due to database dependency for SQL: " + sql);
+            assertThrows(Exception.class, () ->
+                generator.generateMicroserviceFromSql(sql, businessName, null),
+                "Should throw exception due to database dependency for SQL: " + sql);
         }
     }
     
     @Test
-    void testGenerateMicroserviceByType_WithInvalidSqlType_ThrowsException() throws Exception {
+    void testGenerateMicroserviceByType_WithInvalidSqlType_ThrowsException() {
         MicroServiceGenerator generator = new MicroServiceGenerator();
         String businessName = "TestService";
         
@@ -569,9 +530,9 @@ class MicroServiceGeneratorTest {
         
         for (String sql : invalidSqlStatements) {
             // Some might throw IllegalArgumentException, others might throw different exceptions
-            assertThrows(Exception.class, () -> {
-                generator.generateMicroserviceFromSql(sql, businessName, null);
-            }, "Should throw exception for invalid SQL: " + sql);
+            assertThrows(Exception.class, () ->
+                generator.generateMicroserviceFromSql(sql, businessName, null),
+                "Should throw exception for invalid SQL: " + sql);
         }
     }
     

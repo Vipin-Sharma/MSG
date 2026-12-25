@@ -26,16 +26,18 @@ class GenerateDTOTest {
         JavaFile result = GenerateDTO.dtoFromColumnMetadata(columnMetadata, "Customer");
 
         // Then
-        assertThat(result).isNotNull();
-        assertThat(result.packageName).isEqualTo("com.jfeatures.msg.customer.dto");
-        assertThat(result.typeSpec.name).isEqualTo("CustomerDTO");
+        assertThat(result)
+            .isNotNull()
+            .returns("com.jfeatures.msg.customer.dto", javaFile -> javaFile.packageName)
+            .returns("CustomerDTO", javaFile -> javaFile.typeSpec.name);
         
         String generatedCode = result.toString();
-        assertThat(generatedCode).contains("@Builder");
-        assertThat(generatedCode).contains("@Value");
-        assertThat(generatedCode).contains("@Jacksonized");
-        assertThat(generatedCode).contains("public Integer id;");
-        assertThat(generatedCode).contains("public String name;");
+        assertThat(generatedCode)
+            .contains("@Builder")
+            .contains("@Value")
+            .contains("@Jacksonized")
+            .contains("public Integer id;")
+            .contains("public String name;");
     }
 
     @Test
@@ -51,8 +53,9 @@ class GenerateDTOTest {
 
         // Then
         String generatedCode = result.toString();
-        assertThat(generatedCode).contains("public Integer userId;");
-        assertThat(generatedCode).contains("public Timestamp createdAt;");
+        assertThat(generatedCode)
+            .contains("public Integer userId;")
+            .contains("public Timestamp createdAt;");
     }
 
     @Test
@@ -83,8 +86,10 @@ class GenerateDTOTest {
         JavaFile result = GenerateDTO.dtoFromColumnMetadata(columnMetadata, businessPurpose);
 
         // Then
-        assertThat(result.typeSpec.name).isEqualTo(businessPurpose + "DTO");
-        assertThat(result.packageName).isEqualTo("com.jfeatures.msg." + businessPurpose.toLowerCase() + ".dto");
+        assertThat(result)
+            .returns(businessPurpose + "DTO", javaFile -> javaFile.typeSpec.name)
+            .returns("com.jfeatures.msg." + businessPurpose.toLowerCase() + ".dto",
+                javaFile -> javaFile.packageName);
     }
 
     @Test
@@ -96,8 +101,9 @@ class GenerateDTOTest {
         JavaFile result = GenerateDTO.dtoFromColumnMetadata(emptyColumnMetadata, "Empty");
 
         // Then
-        assertThat(result).isNotNull();
-        assertThat(result.typeSpec.fieldSpecs).isEmpty();
+        assertThat(result)
+            .isNotNull()
+            .returns(java.util.Collections.emptyList(), javaFile -> javaFile.typeSpec.fieldSpecs);
     }
 
     @Test
@@ -115,10 +121,11 @@ class GenerateDTOTest {
 
         // Then
         String generatedCode = result.toString();
-        assertThat(generatedCode).contains("public Long id;");
-        assertThat(generatedCode).contains("public BigDecimal price;");
-        assertThat(generatedCode).contains("public Boolean active;");
-        assertThat(generatedCode).contains("public Date createdDate;");
+        assertThat(generatedCode)
+            .contains("public Long id;")
+            .contains("public BigDecimal price;")
+            .contains("public Boolean active;")
+            .contains("public Date createdDate;");
     }
 
     @Test
