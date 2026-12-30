@@ -6,6 +6,7 @@ import com.jfeatures.msg.codegen.constants.CodeGenerationConstants;
 import com.jfeatures.msg.codegen.dbmetadata.ColumnMetadata;
 import com.squareup.javapoet.ClassName;
 import com.squareup.javapoet.TypeName;
+import java.sql.ResultSetMetaData;
 import java.sql.Types;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -96,6 +97,35 @@ class ResultSetMappingGeneratorTest {
         assertTrue(result.contains("rs.getString(\"name\")"));
         assertTrue(result.contains(".id("));
         assertTrue(result.contains(".name("));
+    }
+
+    @Test
+    void usesBoxedGettersForDriverReportedScalarTypes() {
+        ColumnMetadata score = new ColumnMetadata();
+        score.setColumnName("score");
+        score.setColumnAlias("riskScore");
+        score.setColumnTypeName("float");
+        score.setColumnClassName("java.lang.Double");
+        score.setIsNullable(ResultSetMetaData.columnNullable);
+
+        ColumnMetadata active = new ColumnMetadata();
+        active.setColumnName("is_active");
+        active.setColumnTypeName("bit");
+        active.setColumnClassName("java.lang.Boolean");
+        active.setIsNullable(ResultSetMetaData.columnNullableUnknown);
+
+        ColumnMetadata rate = new ColumnMetadata();
+        rate.setColumnName("interest_rate");
+        rate.setColumnTypeName("float");
+        rate.setColumnClassName("java.lang.Double");
+        rate.setIsNullable(ResultSetMetaData.columnNoNulls);
+
+        String result = ResultSetMappingGenerator.buildResultSetToObjectMappingCode(
+            List.of(score, active, rate), targetDtoType);
+
+        assertTrue(result.contains(".riskScore(rs.getObject(\"riskScore\", java.lang.Double.class))"), result);
+        assertTrue(result.contains(".isActive(rs.getObject(\"is_active\", java.lang.Boolean.class))"), result);
+        assertTrue(result.contains(".interestRate(rs.getObject(\"interest_rate\", java.lang.Double.class))"), result);
     }
 
     @Test

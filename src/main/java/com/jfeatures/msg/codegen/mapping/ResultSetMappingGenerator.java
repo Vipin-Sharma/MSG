@@ -3,10 +3,11 @@ package com.jfeatures.msg.codegen.mapping;
 import com.jfeatures.msg.codegen.constants.CodeGenerationConstants;
 import com.jfeatures.msg.codegen.dbmetadata.ColumnMetadata;
 import com.jfeatures.msg.codegen.jdbc.JdbcMethodSelector;
+import com.jfeatures.msg.codegen.util.DtoFieldNameConverter;
 import com.squareup.javapoet.ClassName;
+import com.squareup.javapoet.CodeBlock;
 import com.squareup.javapoet.TypeName;
 import java.util.List;
-import org.apache.commons.text.CaseUtils;
 
 public final class ResultSetMappingGenerator {
 
@@ -48,13 +49,10 @@ public final class ResultSetMappingGenerator {
             .append(" = ").append(CodeGenerationConstants.BUILDER_VARIABLE_NAME);
         
         for (ColumnMetadata columnMetadata : resultSetColumnDefinitions) {
-            String fieldName = convertColumnNameToFieldName(columnMetadata);
-            String jdbcMethod = JdbcMethodSelector.selectJdbcGetterMethodFor(columnMetadata);
-            String columnLabel = getColumnLabel(columnMetadata);
+            String fieldName = DtoFieldNameConverter.fromResultColumn(columnMetadata);
             
             code.append(".").append(fieldName)
-                .append("(rs.").append(jdbcMethod)
-                .append("(\"").append(columnLabel).append("\"))")
+                .append("(").append(resultSetGetter(columnMetadata)).append(")")
                 .append("\n");
         }
         code.append(".build();\n");
@@ -67,13 +65,10 @@ public final class ResultSetMappingGenerator {
             .append("();\n");
         
         for (ColumnMetadata columnMetadata : resultSetColumnDefinitions) {
-            String fieldName = convertColumnNameToFieldName(columnMetadata);
-            String jdbcMethod = JdbcMethodSelector.selectJdbcGetterMethodFor(columnMetadata);
-            String columnLabel = getColumnLabel(columnMetadata);
+            String fieldName = DtoFieldNameConverter.fromResultColumn(columnMetadata);
             
             code.append(CodeGenerationConstants.DTO_VARIABLE_NAME).append(".").append(CodeGenerationConstants.SETTER_METHOD_PREFIX).append(capitalize(fieldName))
-                .append("(rs.").append(jdbcMethod)
-                .append("(\"").append(columnLabel).append("\"));\n");
+                .append("(").append(resultSetGetter(columnMetadata)).append(");\n");
         }
     }
     
@@ -81,16 +76,23 @@ public final class ResultSetMappingGenerator {
         return ClassName.get(((ClassName) typeName).packageName(), ((ClassName) typeName).simpleName(), "Builder");
     }
     
-    private static String convertColumnNameToFieldName(ColumnMetadata columnMetadata) {
-        String columnName = getColumnLabel(columnMetadata);
-        return CaseUtils.toCamelCase(columnName, false, '_');
+    private static String resultSetGetter(ColumnMetadata column) {
+        String label = DtoFieldNameConverter.resultColumnLabel(column);
+        String columnClass = column.getColumnClassName();
+        if (supportsBoxedGetter(columnClass)) {
+            return CodeBlock.of("rs.getObject($S, $L.class)", label, columnClass).toString();
+        }
+        return CodeBlock.of("rs.$L($S)", JdbcMethodSelector.selectJdbcGetterMethodFor(column), label).toString();
     }
-    
-    private static String getColumnLabel(ColumnMetadata columnMetadata) {
-        return columnMetadata.getColumnAlias() != null ? 
-            columnMetadata.getColumnAlias() : columnMetadata.getColumnName();
+
+    private static boolean supportsBoxedGetter(String columnClass) {
+        return switch (columnClass) {
+            case "java.lang.Boolean", "java.lang.Short", "java.lang.Integer", "java.lang.Long",
+                 "java.lang.Float", "java.lang.Double" -> true;
+            case null, default -> false;
+        };
     }
-    
+
     private static String capitalize(String str) {
         if (str == null || str.isEmpty()) {
             return str;

@@ -12,7 +12,6 @@ import com.jfeatures.msg.codegen.domain.DBColumn;
 import com.jfeatures.msg.codegen.domain.DatabaseConnection;
 import com.jfeatures.msg.codegen.domain.GeneratedMicroservice;
 import com.jfeatures.msg.codegen.util.SqlStatementType;
-import com.jfeatures.msg.controller.CodeGenController;
 import com.squareup.javapoet.JavaFile;
 import java.sql.SQLException;
 import java.util.ArrayList;
@@ -47,9 +46,8 @@ public class SelectMicroserviceGenerator {
         log.info("Generating SELECT microservice for business domain: {}", businessDomainName);
         
         // Extract metadata from database for SELECT columns
-        SqlMetadata sqlMetadata = new SqlMetadata(databaseConnection.jdbcTemplate());
-        CodeGenController codeGenController = new CodeGenController(sqlMetadata);
-        List<ColumnMetadata> resultSetColumnDefinitions = codeGenController.selectColumnMetadata();
+        List<ColumnMetadata> resultSetColumnDefinitions =
+            new SqlMetadata(databaseConnection.jdbcTemplate()).getColumnMetadata(sql);
         
         // Extract SQL parameters from WHERE clause
         ArrayList<DBColumn> sqlWhereClauseParameters = extractSqlParametersFromStatement(sql, databaseConnection);

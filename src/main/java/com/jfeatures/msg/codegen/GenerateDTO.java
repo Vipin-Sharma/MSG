@@ -1,6 +1,7 @@
 package com.jfeatures.msg.codegen;
 
 import com.jfeatures.msg.codegen.dbmetadata.ColumnMetadata;
+import com.jfeatures.msg.codegen.util.DtoFieldNameConverter;
 import com.jfeatures.msg.codegen.util.JavaPackageNameBuilder;
 import com.squareup.javapoet.AnnotationSpec;
 import com.squareup.javapoet.FieldSpec;
@@ -14,7 +15,6 @@ import lombok.Builder;
 import lombok.Value;
 import lombok.extern.jackson.Jacksonized;
 import lombok.extern.slf4j.Slf4j;
-import org.apache.commons.text.CaseUtils;
 
 @Slf4j
 public class GenerateDTO {
@@ -49,9 +49,7 @@ public class GenerateDTO {
         ArrayList<FieldSpec> fieldSpecList = new ArrayList<>();
         for (ColumnMetadata columnMetadata : selectColumnMetadata) {
             Class<?> type = getClassFromStringType(columnMetadata.getColumnClassName());
-            String rawFieldName = columnMetadata.getColumnAlias() != null ? columnMetadata.getColumnAlias() : columnMetadata.getColumnName();
-            // Convert snake_case to camelCase for proper Java field naming, but preserve existing camelCase
-            String fieldName = rawFieldName.contains("_") ? CaseUtils.toCamelCase(rawFieldName, false, '_') : rawFieldName;
+            String fieldName = DtoFieldNameConverter.fromResultColumn(columnMetadata);
             FieldSpec fieldSpec = FieldSpec.builder(type, fieldName)
                     .addModifiers(Modifier.PUBLIC)
                     .build();

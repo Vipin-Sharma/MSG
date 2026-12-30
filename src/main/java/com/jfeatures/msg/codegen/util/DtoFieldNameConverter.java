@@ -1,5 +1,6 @@
 package com.jfeatures.msg.codegen.util;
 
+import com.jfeatures.msg.codegen.dbmetadata.ColumnMetadata;
 import com.jfeatures.msg.codegen.domain.TableColumn;
 import org.apache.commons.text.CaseUtils;
 
@@ -27,5 +28,14 @@ public final class DtoFieldNameConverter {
         }
         
         return CaseUtils.toCamelCase(databaseColumnName, false, '_');
+    }
+
+    public static String fromResultColumn(ColumnMetadata column) {
+        String label = resultColumnLabel(column);
+        return label != null && label.contains("_") ? CaseUtils.toCamelCase(label, false, '_') : label;
+    }
+
+    public static String resultColumnLabel(ColumnMetadata column) {
+        return column.getColumnAlias() != null ? column.getColumnAlias() : column.getColumnName();
     }
 }

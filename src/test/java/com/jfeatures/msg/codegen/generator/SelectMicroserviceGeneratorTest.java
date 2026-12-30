@@ -10,8 +10,9 @@ import com.jfeatures.msg.codegen.domain.DBColumn;
 import com.jfeatures.msg.codegen.domain.DatabaseConnection;
 import com.jfeatures.msg.codegen.domain.GeneratedMicroservice;
 import com.jfeatures.msg.codegen.util.SqlStatementType;
-import com.jfeatures.msg.controller.CodeGenController;
+import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
+import java.sql.Types;
 import java.util.ArrayList;
 import java.util.List;
 import javax.sql.DataSource;
@@ -34,18 +35,8 @@ class SelectMicroserviceGeneratorTest {
     @Mock
     private DataSource dataSource;
     
-    @Mock
-    private SqlMetadata sqlMetadata;
-    
-    @Mock
-    private CodeGenController codeGenController;
-    
-    @Mock
-    private ParameterMetadataExtractor parameterExtractor;
-    
     private SelectMicroserviceGenerator generator;
     private List<ColumnMetadata> mockColumnMetadata;
-    private ArrayList<DBColumn> mockParameters;
     
     @BeforeEach
     void setUp() {
@@ -75,34 +66,29 @@ class SelectMicroserviceGeneratorTest {
         
         mockColumnMetadata = List.of(col1, col2, col3);
         
-        // Setup mock parameters
-        mockParameters = new ArrayList<>();
-        mockParameters.add(new DBColumn("table", "customerId", "java.lang.String", "int"));
-        mockParameters.add(new DBColumn("table", "status", "java.lang.String", "varchar"));
-        
         // Setup database connection mocks with lenient stubbing
         lenient().when(databaseConnection.jdbcTemplate()).thenReturn(jdbcTemplate);
         lenient().when(databaseConnection.dataSource()).thenReturn(dataSource);
     }
     
     @Test
-    void testGenerateSelectMicroservice_ValidInput_ReturnsGeneratedMicroservice() throws Exception {
+    void testGenerateSelectMicroservice_ParameterizedProjection_UsesSuppliedSqlMetadata() throws Exception {
         // Given
-        String sql = "SELECT customer_id, customer_name, email FROM customers WHERE customer_id = ? AND status = ?";
-        String businessDomainName = "Customer";
+        String sql = "SELECT discount_points AS discountPoints FROM offers WHERE offer_id = ? AND 1 = 0";
+        String businessDomainName = "Offer";
+        ColumnMetadata discountPoints = new ColumnMetadata();
+        discountPoints.setColumnName("discount_points");
+        discountPoints.setColumnAlias("discountPoints");
+        discountPoints.setColumnType(Types.INTEGER);
+        discountPoints.setColumnTypeName("int");
+        discountPoints.setColumnClassName("java.lang.Integer");
+        discountPoints.setIsNullable(ResultSetMetaData.columnNullable);
         
         try (var sqlMetadataMockedConstruction = mockConstruction(SqlMetadata.class, (mock, context) -> {
-                 try {
-                     when(mock.getColumnMetadata(sql)).thenReturn(mockColumnMetadata);
-                 } catch (Exception e) {
-                     // Handle SQLException from mocking
-                 }
-             });
-             var controllerMockedConstruction = mockConstruction(CodeGenController.class, (mock, context) -> {
-                 when(mock.selectColumnMetadata()).thenReturn(mockColumnMetadata);
+                 when(mock.getColumnMetadata(sql)).thenReturn(List.of(discountPoints));
              });
              var extractorMockedConstruction = mockConstruction(ParameterMetadataExtractor.class, (mock, context) -> {
-                 when(mock.extractParameters(sql)).thenReturn(mockParameters);
+                 when(mock.extractParameters(sql)).thenReturn(List.of(new DBColumn("offers", "offerId", "java.lang.Integer", "int")));
              })) {
             
             // When
@@ -113,21 +99,23 @@ class SelectMicroserviceGeneratorTest {
             assertEquals(businessDomainName, result.businessDomainName());
             assertEquals(SqlStatementType.SELECT, result.statementType());
             assertNotNull(result.springBootApplication());
-            assertNotNull(result.dtoFile());
+            assertEquals(List.of("discountPoints"), result.dtoFile().typeSpec.fieldSpecs.stream()
+                .map(field -> field.name).toList());
+            assertEquals("java.lang.Integer", result.dtoFile().typeSpec.fieldSpecs.getFirst().type.toString());
             assertNotNull(result.controllerFile());
             assertNotNull(result.daoFile());
+            assertTrue(result.daoFile().toString().contains(
+                ".discountPoints(rs.getObject(\"discountPoints\", java.lang.Integer.class))"));
             assertNotNull(result.databaseConfigContent());
             
             // Verify interactions with constructed mocks
             var sqlMetadataConstructedMocks = sqlMetadataMockedConstruction.constructed();
-            var controllerConstructedMocks = controllerMockedConstruction.constructed();
             var extractorConstructedMocks = extractorMockedConstruction.constructed();
             
             assertEquals(1, sqlMetadataConstructedMocks.size());
-            assertEquals(1, controllerConstructedMocks.size());
+            verify(sqlMetadataConstructedMocks.getFirst()).getColumnMetadata(sql);
             assertEquals(1, extractorConstructedMocks.size());
             
-            verify(controllerConstructedMocks.get(0)).selectColumnMetadata();
             verify(extractorConstructedMocks.get(0)).extractParameters(sql);
         }
     }
@@ -216,14 +204,7 @@ class SelectMicroserviceGeneratorTest {
         SQLException sqlException = new SQLException("Database connection failed");
         
         try (var sqlMetadataMockedConstruction = mockConstruction(SqlMetadata.class, (mock, context) -> {
-                 try {
-                     when(mock.getColumnMetadata(sql)).thenReturn(mockColumnMetadata);
-                 } catch (Exception e) {
-                     // Handle SQLException from mocking
-                 }
-             });
-             var controllerMockedConstruction = mockConstruction(CodeGenController.class, (mock, context) -> {
-                 when(mock.selectColumnMetadata()).thenReturn(mockColumnMetadata);
+                 when(mock.getColumnMetadata(sql)).thenReturn(mockColumnMetadata);
              });
              var extractorMockedConstruction = mockConstruction(ParameterMetadataExtractor.class, (mock, context) -> {
                  when(mock.extractParameters(sql)).thenThrow(sqlException);
@@ -247,16 +228,9 @@ class SelectMicroserviceGeneratorTest {
         RuntimeException metadataException = new RuntimeException("Metadata extraction failed");
         
         try (var sqlMetadataMockedConstruction = mockConstruction(SqlMetadata.class, (mock, context) -> {
-                 try {
-                     when(mock.getColumnMetadata(sql)).thenReturn(mockColumnMetadata);
-                 } catch (Exception e) {
-                     // Handle SQLException from mocking
-                 }
-             });
-             var controllerMockedConstruction = mockConstruction(CodeGenController.class, (mock, context) -> {
-                 when(mock.selectColumnMetadata()).thenThrow(metadataException);
+                 when(mock.getColumnMetadata(sql)).thenThrow(metadataException);
              })) {
-            
+
             // When & Then
             RuntimeException exception = assertThrows(
                 RuntimeException.class,
@@ -318,14 +292,7 @@ class SelectMicroserviceGeneratorTest {
         complexParameters.add(new DBColumn("table", "category", "java.lang.String", "varchar"));
         
         try (var sqlMetadataMockedConstruction = mockConstruction(SqlMetadata.class, (mock, context) -> {
-                 try {
-                     when(mock.getColumnMetadata(complexSql)).thenReturn(complexColumnMetadata);
-                 } catch (Exception e) {
-                     // Handle SQLException from mocking
-                 }
-             });
-             var controllerMockedConstruction = mockConstruction(CodeGenController.class, (mock, context) -> {
-                 when(mock.selectColumnMetadata()).thenReturn(complexColumnMetadata);
+                 when(mock.getColumnMetadata(complexSql)).thenReturn(complexColumnMetadata);
              });
              var extractorMockedConstruction = mockConstruction(ParameterMetadataExtractor.class, (mock, context) -> {
                  when(mock.extractParameters(complexSql)).thenReturn(complexParameters);
@@ -340,13 +307,10 @@ class SelectMicroserviceGeneratorTest {
             assertEquals(SqlStatementType.SELECT, result.statementType());
             
             // Verify interactions with constructed mocks
-            var controllerConstructedMocks = controllerMockedConstruction.constructed();
             var extractorConstructedMocks = extractorMockedConstruction.constructed();
             
-            assertEquals(1, controllerConstructedMocks.size());
             assertEquals(1, extractorConstructedMocks.size());
             
-            verify(controllerConstructedMocks.get(0)).selectColumnMetadata();
             verify(extractorConstructedMocks.get(0)).extractParameters(complexSql);
         }
     }
@@ -359,14 +323,7 @@ class SelectMicroserviceGeneratorTest {
         ArrayList<DBColumn> emptyParameters = new ArrayList<>();
         
         try (var sqlMetadataMockedConstruction = mockConstruction(SqlMetadata.class, (mock, context) -> {
-                 try {
-                     when(mock.getColumnMetadata(sqlWithoutParams)).thenReturn(mockColumnMetadata);
-                 } catch (Exception e) {
-                     // Handle SQLException from mocking
-                 }
-             });
-             var controllerMockedConstruction = mockConstruction(CodeGenController.class, (mock, context) -> {
-                 when(mock.selectColumnMetadata()).thenReturn(mockColumnMetadata);
+                 when(mock.getColumnMetadata(sqlWithoutParams)).thenReturn(mockColumnMetadata);
              });
              var extractorMockedConstruction = mockConstruction(ParameterMetadataExtractor.class, (mock, context) -> {
                  when(mock.extractParameters(sqlWithoutParams)).thenReturn(emptyParameters);
