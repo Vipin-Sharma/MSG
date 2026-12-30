@@ -3,6 +3,7 @@ package com.jfeatures.msg.codegen.generator;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
+import com.jfeatures.msg.codegen.MicroServiceGenerator;
 import com.jfeatures.msg.codegen.ParameterMetadataExtractor;
 import com.jfeatures.msg.codegen.dbmetadata.ColumnMetadata;
 import com.jfeatures.msg.codegen.dbmetadata.SqlMetadata;
@@ -10,8 +11,12 @@ import com.jfeatures.msg.codegen.domain.DBColumn;
 import com.jfeatures.msg.codegen.domain.DatabaseConnection;
 import com.jfeatures.msg.codegen.domain.GeneratedMicroservice;
 import com.jfeatures.msg.codegen.util.SqlStatementType;
+import java.sql.Connection;
+import java.sql.ParameterMetaData;
+import java.sql.PreparedStatement;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.sql.Types;
 import java.util.ArrayList;
 import java.util.List;
@@ -22,6 +27,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 
 @ExtendWith(MockitoExtension.class)
 class SelectMicroserviceGeneratorTest {
@@ -72,54 +78,55 @@ class SelectMicroserviceGeneratorTest {
     }
     
     @Test
-    void testGenerateSelectMicroservice_ParameterizedProjection_UsesSuppliedSqlMetadata() throws Exception {
-        // Given
-        String sql = "SELECT discount_points AS discountPoints FROM offers WHERE offer_id = ? AND 1 = 0";
-        String businessDomainName = "Offer";
-        ColumnMetadata discountPoints = new ColumnMetadata();
-        discountPoints.setColumnName("discount_points");
-        discountPoints.setColumnAlias("discountPoints");
-        discountPoints.setColumnType(Types.INTEGER);
-        discountPoints.setColumnTypeName("int");
-        discountPoints.setColumnClassName("java.lang.Integer");
-        discountPoints.setIsNullable(ResultSetMetaData.columnNullable);
-        
-        try (var sqlMetadataMockedConstruction = mockConstruction(SqlMetadata.class, (mock, context) -> {
-                 when(mock.getColumnMetadata(sql)).thenReturn(List.of(discountPoints));
-             });
-             var extractorMockedConstruction = mockConstruction(ParameterMetadataExtractor.class, (mock, context) -> {
-                 when(mock.extractParameters(sql)).thenReturn(List.of(new DBColumn("offers", "offerId", "java.lang.Integer", "int")));
-             })) {
-            
-            // When
-            GeneratedMicroservice result = generator.generateSelectMicroservice(sql, businessDomainName, databaseConnection);
-            
-            // Then
-            assertNotNull(result);
-            assertEquals(businessDomainName, result.businessDomainName());
-            assertEquals(SqlStatementType.SELECT, result.statementType());
-            assertNotNull(result.springBootApplication());
-            assertEquals(List.of("discountPoints"), result.dtoFile().typeSpec.fieldSpecs.stream()
-                .map(field -> field.name).toList());
-            assertEquals("java.lang.Integer", result.dtoFile().typeSpec.fieldSpecs.getFirst().type.toString());
-            assertNotNull(result.controllerFile());
-            assertNotNull(result.daoFile());
-            assertTrue(result.daoFile().toString().contains(
-                ".discountPoints(rs.getObject(\"discountPoints\", java.lang.Integer.class))"));
-            assertNotNull(result.databaseConfigContent());
-            
-            // Verify interactions with constructed mocks
-            var sqlMetadataConstructedMocks = sqlMetadataMockedConstruction.constructed();
-            var extractorConstructedMocks = extractorMockedConstruction.constructed();
-            
-            assertEquals(1, sqlMetadataConstructedMocks.size());
-            verify(sqlMetadataConstructedMocks.getFirst()).getColumnMetadata(sql);
-            assertEquals(1, extractorConstructedMocks.size());
-            
-            verify(extractorConstructedMocks.get(0)).extractParameters(sql);
-        }
+    void testGenerateMicroserviceFromSql_ParameterizedSelectPreservesProjectionWithoutExecutingQuery() throws Exception {
+        String sql = "SELECT discount_points AS rewardBalance FROM offers WHERE offer_id = ? AND 1 = 0";
+        Connection connection = mock(Connection.class);
+        PreparedStatement preparedStatement = mock(PreparedStatement.class, invocation -> {
+            if (invocation.getMethod().getName().startsWith("execute")) {
+                throw new AssertionError("Generating a SELECT microservice must not execute the query");
+            }
+            return RETURNS_DEFAULTS.answer(invocation);
+        });
+        Statement statement = mock(Statement.class);
+        // Give the legacy Statement path an explicit failure if it attempts to read sample rows.
+        lenient().when(connection.createStatement()).thenReturn(statement);
+        lenient().when(statement.executeQuery(anyString())).thenThrow(
+            new AssertionError("Generating a SELECT microservice must not execute the query"));
+
+        ResultSetMetaData columns = mock(ResultSetMetaData.class);
+        ParameterMetaData parameters = mock(ParameterMetaData.class);
+        when(dataSource.getConnection()).thenReturn(connection);
+        when(connection.prepareStatement(sql)).thenReturn(preparedStatement);
+        when(connection.prepareStatement(";" + sql)).thenReturn(preparedStatement);
+        when(preparedStatement.getMetaData()).thenReturn(columns);
+        when(columns.getColumnCount()).thenReturn(1);
+        when(columns.getColumnName(1)).thenReturn("discount_points");
+        when(columns.getColumnLabel(1)).thenReturn("rewardBalance");
+        when(columns.getTableName(1)).thenReturn("offers");
+        when(columns.getColumnType(1)).thenReturn(Types.INTEGER);
+        when(columns.getColumnTypeName(1)).thenReturn("int");
+        when(columns.getColumnClassName(1)).thenReturn("java.lang.Integer");
+        when(columns.isNullable(1)).thenReturn(ResultSetMetaData.columnNullable);
+        when(preparedStatement.getParameterMetaData()).thenReturn(parameters);
+        when(parameters.getParameterCount()).thenReturn(1);
+        when(parameters.getParameterType(1)).thenReturn(Types.INTEGER);
+        JdbcTemplate realJdbcTemplate = new JdbcTemplate(dataSource);
+        DatabaseConnection db = new DatabaseConnection(
+            dataSource, realJdbcTemplate, new NamedParameterJdbcTemplate(realJdbcTemplate));
+
+        GeneratedMicroservice result = new MicroServiceGenerator().generateMicroserviceFromSql(sql, "Offer", db);
+
+        assertEquals(SqlStatementType.SELECT, result.statementType());
+        var fields = result.dtoFile().typeSpec.fieldSpecs;
+        assertEquals(1, fields.size());
+        assertEquals("rewardBalance", fields.getFirst().name);
+        assertEquals("java.lang.Integer", fields.getFirst().type.toString());
+        String dao = result.daoFile().toString();
+        assertTrue(dao.replaceAll("\\s+", " ").matches(".*WHERE offer_id\\s*=\\s*:offerid AND 1 = 0.*"), dao);
+        assertTrue(dao.contains("sqlParamMap.put(\"offerid\", offerid)"), dao);
+        assertTrue(dao.contains(".rewardBalance(rs.getObject(\"rewardBalance\", java.lang.Integer.class))"), dao);
     }
-    
+
     @Test
     void testGenerateSelectMicroservice_NullSql_ThrowsIllegalArgumentException() {
         // Given
