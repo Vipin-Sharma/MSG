@@ -228,9 +228,8 @@ class GenerateDeleteDAOTest {
         assertTrue(code.contains("products"));
         assertTrue(code.contains("WHERE"));
         
-        // The SQL should be formatted and use named parameters instead of ? placeholders
-        // Note: The exact format depends on SqlParameterReplacer implementation
-        assertTrue(code.contains("private static final String SQL"));
+        assertTrue(code.contains(":id"));
+        assertTrue(code.contains(":status"));
     }
 
     @Test

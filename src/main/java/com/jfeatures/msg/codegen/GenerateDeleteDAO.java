@@ -1,6 +1,5 @@
 package com.jfeatures.msg.codegen;
 
-import com.github.vertical_blank.sqlformatter.SqlFormatter;
 import com.jfeatures.msg.codegen.constants.CodeGenerationConstants;
 import com.jfeatures.msg.codegen.dbmetadata.ColumnMetadata;
 import com.jfeatures.msg.codegen.dbmetadata.DeleteMetadata;
@@ -62,12 +61,11 @@ public class GenerateDeleteDAO {
                 deleteMetadata.originalSql(), 
                 convertToDBColumns(deleteMetadata.whereColumns())
         );
-        String formattedSql = SqlFormatter.format(namedParameterSql);
         
         // SQL field built inline to preserve existing documentation
         FieldSpec sqlFieldSpec = FieldSpec.builder(String.class, CodeGenerationConstants.SQL_FIELD_NAME, 
                 Modifier.PRIVATE, Modifier.FINAL, Modifier.STATIC)
-                .initializer("\"\"\"\n$L\"\"\"", formattedSql)
+                .initializer("\"\"\"\n$L\"\"\"", namedParameterSql)
                 .addJavadoc("SQL statement for deleting $L records", businessPurposeOfSQL.toLowerCase())
                 .build();
         
