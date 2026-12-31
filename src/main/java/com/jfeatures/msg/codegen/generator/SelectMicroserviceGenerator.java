@@ -7,16 +7,22 @@ import com.jfeatures.msg.codegen.GenerateDatabaseConfig;
 import com.jfeatures.msg.codegen.GenerateSpringBootApp;
 import com.jfeatures.msg.codegen.ParameterMetadataExtractor;
 import com.jfeatures.msg.codegen.dbmetadata.ColumnMetadata;
-import com.jfeatures.msg.codegen.dbmetadata.SqlMetadata;
 import com.jfeatures.msg.codegen.domain.DBColumn;
 import com.jfeatures.msg.codegen.domain.DatabaseConnection;
 import com.jfeatures.msg.codegen.domain.GeneratedMicroservice;
 import com.jfeatures.msg.codegen.util.SqlStatementType;
 import com.squareup.javapoet.JavaFile;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import lombok.extern.slf4j.Slf4j;
+import net.sf.jsqlparser.JSQLParserException;
+import net.sf.jsqlparser.parser.CCJSqlParserUtil;
+import net.sf.jsqlparser.statement.Statement;
+import net.sf.jsqlparser.statement.select.Select;
 
 /**
  * Generates complete microservices for SELECT SQL statements.
@@ -47,7 +53,7 @@ public class SelectMicroserviceGenerator {
         
         // Extract metadata from database for SELECT columns
         List<ColumnMetadata> resultSetColumnDefinitions =
-            new SqlMetadata(databaseConnection.jdbcTemplate()).getColumnMetadata(sql);
+            readResultColumns(sql, databaseConnection);
         
         // Extract SQL parameters from WHERE clause
         ArrayList<DBColumn> sqlWhereClauseParameters = extractSqlParametersFromStatement(sql, databaseConnection);
@@ -83,6 +89,45 @@ public class SelectMicroserviceGenerator {
         );
     }
     
+    private List<ColumnMetadata> readResultColumns(String sql, DatabaseConnection databaseConnection)
+            throws SQLException {
+        String metadataSql = metadataSql(sql);
+        try (Connection connection = databaseConnection.dataSource().getConnection();
+             PreparedStatement statement = connection.prepareStatement(metadataSql)) {
+            ResultSetMetaData metadata = statement.getMetaData();
+            int columnCount = metadata == null ? 0 : metadata.getColumnCount();
+            if (columnCount == 0) {
+                throw new IllegalStateException("The provided SQL query does not describe any result columns");
+            }
+
+            List<ColumnMetadata> columns = new ArrayList<>(columnCount);
+            for (int index = 1; index <= columnCount; index++) {
+                ColumnMetadata column = new ColumnMetadata();
+                column.setColumnName(metadata.getColumnName(index));
+                column.setColumnAlias(metadata.getColumnLabel(index));
+                column.setColumnTypeName(metadata.getColumnTypeName(index));
+                column.setColumnClassName(metadata.getColumnClassName(index));
+                columns.add(column);
+            }
+            return columns;
+        }
+    }
+
+    private String metadataSql(String sql) {
+        List<Statement> statements;
+        try {
+            statements = CCJSqlParserUtil.parseStatements(sql, parser -> parser.withSquareBracketQuotation(true));
+        } catch (JSQLParserException e) {
+            throw new IllegalArgumentException("A single SELECT statement is required", e);
+        }
+        if (statements.size() != 1 || !(statements.getFirst() instanceof Select select)) {
+            throw new IllegalArgumentException("A single SELECT statement is required");
+        }
+
+        // SQL Server's driver prefixes SET FMTONLY ON. A top-level WITH clause needs that statement terminated.
+        return select.getWithItemsList() == null || select.getWithItemsList().isEmpty() ? sql : ";" + sql;
+    }
+
     private void validateInputParameters(String sql, String businessDomainName, DatabaseConnection databaseConnection) {
         if (sql == null || sql.trim().isEmpty()) {
             throw new IllegalArgumentException("SQL statement cannot be null or empty");

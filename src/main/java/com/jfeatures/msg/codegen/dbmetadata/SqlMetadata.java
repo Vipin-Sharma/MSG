@@ -1,5 +1,6 @@
 package com.jfeatures.msg.codegen.dbmetadata;
 
+import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.util.ArrayList;
@@ -7,7 +8,7 @@ import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.core.PreparedStatementCallback;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Component;
 
 @Component
@@ -38,11 +39,42 @@ public class SqlMetadata {
             throw new IllegalArgumentException("Invalid SQL query structure detected");
         }
 
+        List<ColumnMetadata> columnMetadataList = new ArrayList<>();
+        
         try {
-            // SQL Server's driver prefixes SET FMTONLY ON, so terminate that statement before a CTE.
-            return jdbcTemplate.execute(";" + query, (PreparedStatementCallback<List<ColumnMetadata>>) statement ->
-                readColumns(statement.getMetaData())
-            );
+            jdbcTemplate.query(query, new RowMapper<ColumnMetadata>() {
+            @Override
+            public ColumnMetadata mapRow(ResultSet rs, int rowNum) throws SQLException {
+                ResultSetMetaData metadata = rs.getMetaData();
+
+                int columnCount = metadata.getColumnCount();
+
+                for (int i = 1; i <= columnCount; i++) {
+                    ColumnMetadata columnMetadata = new ColumnMetadata();
+                    columnMetadata.setColumnName(metadata.getColumnName(i));
+                    columnMetadata.setColumnAlias(metadata.getColumnLabel(i));
+                    columnMetadata.setTableName(metadata.getTableName(i));
+                    columnMetadata.setColumnType(metadata.getColumnType(i));
+                    columnMetadata.setColumnTypeName(metadata.getColumnTypeName(i));
+                    columnMetadata.setColumnClassName(metadata.getColumnClassName(i));
+                    columnMetadata.setColumnDisplaySize(metadata.getColumnDisplaySize(i));
+                    columnMetadata.setPrecision(metadata.getPrecision(i));
+                    columnMetadata.setScale(metadata.getScale(i));
+                    columnMetadata.setIsNullable(metadata.isNullable(i));
+                    columnMetadata.setAutoIncrement(metadata.isAutoIncrement(i));
+                    columnMetadata.setCaseSensitive(metadata.isCaseSensitive(i));
+                    columnMetadata.setReadOnly(metadata.isReadOnly(i));
+                    columnMetadata.setWritable(metadata.isWritable(i));
+                    columnMetadata.setDefinitelyWritable(metadata.isDefinitelyWritable(i));
+                    columnMetadata.setCurrency(metadata.isCurrency(i));
+                    columnMetadata.setSigned(metadata.isSigned(i));
+
+                    columnMetadataList.add(columnMetadata);
+                }
+
+                return null;
+            }
+            });
         } catch (org.springframework.dao.DataAccessException e) {
             // Log error with contextual information for debugging
             logger.error("Failed to fetch column metadata for query: {}. Error: {}",
@@ -51,40 +83,10 @@ public class SqlMetadata {
             throw new org.springframework.dao.DataAccessException(
                 "Unable to retrieve column metadata from database for the provided SQL query", e) {};
         }
-    }
-
-    private List<ColumnMetadata> readColumns(ResultSetMetaData metadata) throws SQLException {
-        int columnCount = metadata == null ? 0 : metadata.getColumnCount();
-        if (columnCount == 0) {
-            throw new IllegalStateException("The provided SQL query does not describe any result columns");
-        }
-
-        List<ColumnMetadata> columnMetadataList = new ArrayList<>(columnCount);
-        for (int i = 1; i <= columnCount; i++) {
-            ColumnMetadata columnMetadata = new ColumnMetadata();
-            columnMetadata.setColumnName(metadata.getColumnName(i));
-            columnMetadata.setColumnAlias(metadata.getColumnLabel(i));
-            columnMetadata.setTableName(metadata.getTableName(i));
-            columnMetadata.setColumnType(metadata.getColumnType(i));
-            columnMetadata.setColumnTypeName(metadata.getColumnTypeName(i));
-            columnMetadata.setColumnClassName(metadata.getColumnClassName(i));
-            columnMetadata.setColumnDisplaySize(metadata.getColumnDisplaySize(i));
-            columnMetadata.setPrecision(metadata.getPrecision(i));
-            columnMetadata.setScale(metadata.getScale(i));
-            columnMetadata.setIsNullable(metadata.isNullable(i));
-            columnMetadata.setAutoIncrement(metadata.isAutoIncrement(i));
-            columnMetadata.setCaseSensitive(metadata.isCaseSensitive(i));
-            columnMetadata.setReadOnly(metadata.isReadOnly(i));
-            columnMetadata.setWritable(metadata.isWritable(i));
-            columnMetadata.setDefinitelyWritable(metadata.isDefinitelyWritable(i));
-            columnMetadata.setCurrency(metadata.isCurrency(i));
-            columnMetadata.setSigned(metadata.isSigned(i));
-
-            columnMetadataList.add(columnMetadata);
-        }
+        
         return columnMetadataList;
     }
-
+    
     /**
      * Validates SQL query structure to prevent basic SQL injection attacks.
      * Ensures the query follows expected patterns for SELECT, INSERT, UPDATE, DELETE operations.

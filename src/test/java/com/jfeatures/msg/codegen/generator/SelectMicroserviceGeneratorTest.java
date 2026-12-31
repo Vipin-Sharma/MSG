@@ -5,8 +5,6 @@ import static org.mockito.Mockito.*;
 
 import com.jfeatures.msg.codegen.MicroServiceGenerator;
 import com.jfeatures.msg.codegen.ParameterMetadataExtractor;
-import com.jfeatures.msg.codegen.dbmetadata.ColumnMetadata;
-import com.jfeatures.msg.codegen.dbmetadata.SqlMetadata;
 import com.jfeatures.msg.codegen.domain.DBColumn;
 import com.jfeatures.msg.codegen.domain.DatabaseConnection;
 import com.jfeatures.msg.codegen.domain.GeneratedMicroservice;
@@ -19,11 +17,12 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Types;
 import java.util.ArrayList;
-import java.util.List;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -36,50 +35,48 @@ class SelectMicroserviceGeneratorTest {
     private DatabaseConnection databaseConnection;
     
     @Mock
-    private JdbcTemplate jdbcTemplate;
-    
-    @Mock
     private DataSource dataSource;
     
     private SelectMicroserviceGenerator generator;
-    private List<ColumnMetadata> mockColumnMetadata;
-    
+
     @BeforeEach
     void setUp() {
         generator = new SelectMicroserviceGenerator();
-        setupMockData();
-    }
-    
-    private void setupMockData() {
-        // Setup mock column metadata with complete data
-        ColumnMetadata col1 = new ColumnMetadata();
-        col1.setColumnName("customer_id");
-        col1.setColumnTypeName("int");
-        col1.setColumnType(1);
-        col1.setColumnClassName("java.lang.Integer");
-        
-        ColumnMetadata col2 = new ColumnMetadata();
-        col2.setColumnName("customer_name");
-        col2.setColumnTypeName("varchar");
-        col2.setColumnType(2);
-        col2.setColumnClassName("java.lang.String");
-        
-        ColumnMetadata col3 = new ColumnMetadata();
-        col3.setColumnName("email");
-        col3.setColumnTypeName("varchar");
-        col3.setColumnType(3);
-        col3.setColumnClassName("java.lang.String");
-        
-        mockColumnMetadata = List.of(col1, col2, col3);
-        
-        // Setup database connection mocks with lenient stubbing
-        lenient().when(databaseConnection.jdbcTemplate()).thenReturn(jdbcTemplate);
         lenient().when(databaseConnection.dataSource()).thenReturn(dataSource);
     }
-    
-    @Test
-    void testGenerateMicroserviceFromSql_ParameterizedSelectPreservesProjectionWithoutExecutingQuery() throws Exception {
-        String sql = "SELECT discount_points AS rewardBalance FROM offers WHERE offer_id = ? AND 1 = 0";
+
+    private ResultSetMetaData stubResultMetadata(String sql) throws SQLException {
+        Connection connection = mock(Connection.class);
+        PreparedStatement statement = mock(PreparedStatement.class);
+        ResultSetMetaData columns = mock(ResultSetMetaData.class);
+        when(dataSource.getConnection()).thenReturn(connection);
+        when(connection.prepareStatement(sql)).thenReturn(statement);
+        when(statement.getMetaData()).thenReturn(columns);
+        return columns;
+    }
+
+    private void stubCustomerColumns(String sql) throws SQLException {
+        ResultSetMetaData columns = stubResultMetadata(sql);
+        when(columns.getColumnCount()).thenReturn(3);
+        stubColumn(columns, 1, "customer_id", "int", "java.lang.Integer");
+        stubColumn(columns, 2, "customer_name", "varchar", "java.lang.String");
+        stubColumn(columns, 3, "email", "varchar", "java.lang.String");
+    }
+
+    private void stubColumn(ResultSetMetaData columns, int index, String name, String typeName, String className)
+            throws SQLException {
+        when(columns.getColumnName(index)).thenReturn(name);
+        when(columns.getColumnTypeName(index)).thenReturn(typeName);
+        when(columns.getColumnClassName(index)).thenReturn(className);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "-- Projected offers\n/* Query */ WITH projected AS (SELECT * FROM offers)\n"})
+    void testGenerateMicroserviceFromSql_ParameterizedSelectPreservesProjectionWithoutExecutingQuery(String prefix)
+            throws Exception {
+        String table = prefix.isEmpty() ? "offers" : "projected";
+        String sql = prefix + "SELECT discount_points AS rewardBalance FROM " + table
+            + " WHERE offer_id = ? AND 1 = 0";
         Connection connection = mock(Connection.class);
         PreparedStatement preparedStatement = mock(PreparedStatement.class, invocation -> {
             if (invocation.getMethod().getName().startsWith("execute")) {
@@ -97,16 +94,15 @@ class SelectMicroserviceGeneratorTest {
         ParameterMetaData parameters = mock(ParameterMetaData.class);
         when(dataSource.getConnection()).thenReturn(connection);
         when(connection.prepareStatement(sql)).thenReturn(preparedStatement);
-        when(connection.prepareStatement(";" + sql)).thenReturn(preparedStatement);
+        if (!prefix.isEmpty()) {
+            when(connection.prepareStatement(";" + sql)).thenReturn(preparedStatement);
+        }
         when(preparedStatement.getMetaData()).thenReturn(columns);
         when(columns.getColumnCount()).thenReturn(1);
         when(columns.getColumnName(1)).thenReturn("discount_points");
         when(columns.getColumnLabel(1)).thenReturn("rewardBalance");
-        when(columns.getTableName(1)).thenReturn("offers");
-        when(columns.getColumnType(1)).thenReturn(Types.INTEGER);
         when(columns.getColumnTypeName(1)).thenReturn("int");
         when(columns.getColumnClassName(1)).thenReturn("java.lang.Integer");
-        when(columns.isNullable(1)).thenReturn(ResultSetMetaData.columnNullable);
         when(preparedStatement.getParameterMetaData()).thenReturn(parameters);
         when(parameters.getParameterCount()).thenReturn(1);
         when(parameters.getParameterType(1)).thenReturn(Types.INTEGER);
@@ -125,6 +121,26 @@ class SelectMicroserviceGeneratorTest {
         assertTrue(dao.replaceAll("\\s+", " ").matches(".*WHERE offer_id\\s*=\\s*:offerid AND 1 = 0.*"), dao);
         assertTrue(dao.contains("sqlParamMap.put(\"offerid\", offerid)"), dao);
         assertTrue(dao.contains(".rewardBalance(rs.getObject(\"rewardBalance\", java.lang.Integer.class))"), dao);
+        if (!prefix.isEmpty()) {
+            assertTrue(dao.contains("WITH projected AS"), dao);
+            assertFalse(dao.contains(";-- Projected offers"), dao);
+            verify(connection).prepareStatement(";" + sql);
+        } else {
+            verify(connection, times(2)).prepareStatement(sql);
+        }
+        verify(preparedStatement, times(2)).close();
+        verify(connection, times(2)).close();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "UPDATE customers SET customer_name = 'changed'",
+        "SELECT * FROM customers; UPDATE customers SET customer_name = 'changed'"
+    })
+    void testGenerateSelectMicroservice_RejectsSqlOtherThanASingleSelect(String sql) {
+        assertThrows(IllegalArgumentException.class,
+            () -> generator.generateSelectMicroservice(sql, "Customer", databaseConnection));
+        verifyNoInteractions(dataSource);
     }
 
     @Test
@@ -210,10 +226,8 @@ class SelectMicroserviceGeneratorTest {
         String businessDomainName = "Customer";
         SQLException sqlException = new SQLException("Database connection failed");
         
-        try (var sqlMetadataMockedConstruction = mockConstruction(SqlMetadata.class, (mock, context) -> {
-                 when(mock.getColumnMetadata(sql)).thenReturn(mockColumnMetadata);
-             });
-             var extractorMockedConstruction = mockConstruction(ParameterMetadataExtractor.class, (mock, context) -> {
+        stubCustomerColumns(sql);
+        try (var extractorMockedConstruction = mockConstruction(ParameterMetadataExtractor.class, (mock, context) -> {
                  when(mock.extractParameters(sql)).thenThrow(sqlException);
              })) {
             
@@ -229,25 +243,29 @@ class SelectMicroserviceGeneratorTest {
     
     @Test
     void testGenerateSelectMicroservice_MetadataExtractionFailure_PropagatesException() throws Exception {
-        // Given
         String sql = "SELECT * FROM customers";
-        String businessDomainName = "Customer";
-        RuntimeException metadataException = new RuntimeException("Metadata extraction failed");
-        
-        try (var sqlMetadataMockedConstruction = mockConstruction(SqlMetadata.class, (mock, context) -> {
-                 when(mock.getColumnMetadata(sql)).thenThrow(metadataException);
-             })) {
+        Connection connection = mock(Connection.class);
+        PreparedStatement statement = mock(PreparedStatement.class);
+        SQLException metadataException = new SQLException("Metadata extraction failed");
+        when(dataSource.getConnection()).thenReturn(connection);
+        when(connection.prepareStatement(sql)).thenReturn(statement);
+        when(statement.getMetaData()).thenThrow(metadataException);
 
-            // When & Then
-            RuntimeException exception = assertThrows(
-                RuntimeException.class,
-                () -> generator.generateSelectMicroservice(sql, businessDomainName, databaseConnection)
-            );
-            
-            assertEquals("Metadata extraction failed", exception.getMessage());
-        }
+        assertSame(metadataException, assertThrows(SQLException.class,
+            () -> generator.generateSelectMicroservice(sql, "Customer", databaseConnection)));
+        verify(statement).close();
+        verify(connection).close();
     }
-    
+
+    @Test
+    void testGenerateSelectMicroservice_RejectsMissingResultMetadata() throws Exception {
+        ResultSetMetaData columns = stubResultMetadata("SELECT * FROM customers");
+        when(columns.getColumnCount()).thenReturn(0);
+        IllegalStateException exception = assertThrows(IllegalStateException.class,
+            () -> generator.generateSelectMicroservice("SELECT * FROM customers", "Customer", databaseConnection));
+        assertEquals("The provided SQL query does not describe any result columns", exception.getMessage());
+    }
+
     @Test
     void testGenerateSelectMicroservice_ComplexSqlWithMultipleParameters_HandlesCorrectly() throws Exception {
         // Given
@@ -260,48 +278,20 @@ class SelectMicroserviceGeneratorTest {
             """;
         String businessDomainName = "CustomerOrder";
         
-        // Setup more complex mock data with complete ColumnMetadata
-        ColumnMetadata col1 = new ColumnMetadata();
-        col1.setColumnName("customer_id");
-        col1.setColumnTypeName("int");
-        col1.setColumnType(1);
-        col1.setColumnClassName("java.lang.Integer");
-        
-        ColumnMetadata col2 = new ColumnMetadata();
-        col2.setColumnName("customer_name");
-        col2.setColumnTypeName("varchar");
-        col2.setColumnType(2);
-        col2.setColumnClassName("java.lang.String");
-        
-        ColumnMetadata col3 = new ColumnMetadata();
-        col3.setColumnName("email");
-        col3.setColumnTypeName("varchar");
-        col3.setColumnType(3);
-        col3.setColumnClassName("java.lang.String");
-        
-        ColumnMetadata col4 = new ColumnMetadata();
-        col4.setColumnName("order_date");
-        col4.setColumnTypeName("datetime");
-        col4.setColumnType(4);
-        col4.setColumnClassName("java.sql.Timestamp");
-        
-        ColumnMetadata col5 = new ColumnMetadata();
-        col5.setColumnName("product_name");
-        col5.setColumnTypeName("varchar");
-        col5.setColumnType(5);
-        col5.setColumnClassName("java.lang.String");
-        
-        List<ColumnMetadata> complexColumnMetadata = List.of(col1, col2, col3, col4, col5);
-        
+        ResultSetMetaData columns = stubResultMetadata(complexSql);
+        when(columns.getColumnCount()).thenReturn(5);
+        stubColumn(columns, 1, "customer_id", "int", "java.lang.Integer");
+        stubColumn(columns, 2, "customer_name", "varchar", "java.lang.String");
+        stubColumn(columns, 3, "email", "varchar", "java.lang.String");
+        stubColumn(columns, 4, "order_date", "datetime", "java.sql.Timestamp");
+        stubColumn(columns, 5, "product_name", "varchar", "java.lang.String");
+
         ArrayList<DBColumn> complexParameters = new ArrayList<>();
         complexParameters.add(new DBColumn("table", "customerId", "java.lang.String", "int"));
         complexParameters.add(new DBColumn("table", "orderDate", "java.lang.String", "datetime"));
         complexParameters.add(new DBColumn("table", "category", "java.lang.String", "varchar"));
         
-        try (var sqlMetadataMockedConstruction = mockConstruction(SqlMetadata.class, (mock, context) -> {
-                 when(mock.getColumnMetadata(complexSql)).thenReturn(complexColumnMetadata);
-             });
-             var extractorMockedConstruction = mockConstruction(ParameterMetadataExtractor.class, (mock, context) -> {
+        try (var extractorMockedConstruction = mockConstruction(ParameterMetadataExtractor.class, (mock, context) -> {
                  when(mock.extractParameters(complexSql)).thenReturn(complexParameters);
              })) {
             
@@ -329,10 +319,8 @@ class SelectMicroserviceGeneratorTest {
         String businessDomainName = "Customer";
         ArrayList<DBColumn> emptyParameters = new ArrayList<>();
         
-        try (var sqlMetadataMockedConstruction = mockConstruction(SqlMetadata.class, (mock, context) -> {
-                 when(mock.getColumnMetadata(sqlWithoutParams)).thenReturn(mockColumnMetadata);
-             });
-             var extractorMockedConstruction = mockConstruction(ParameterMetadataExtractor.class, (mock, context) -> {
+        stubCustomerColumns(sqlWithoutParams);
+        try (var extractorMockedConstruction = mockConstruction(ParameterMetadataExtractor.class, (mock, context) -> {
                  when(mock.extractParameters(sqlWithoutParams)).thenReturn(emptyParameters);
              })) {
             
@@ -343,6 +331,7 @@ class SelectMicroserviceGeneratorTest {
             assertNotNull(result);
             assertEquals(businessDomainName, result.businessDomainName());
             assertEquals(SqlStatementType.SELECT, result.statementType());
+            assertTrue(result.daoFile().toString().contains("rs.getString(\"customer_name\")"));
             
             // Verify interactions with constructed mocks
             var extractorConstructedMocks = extractorMockedConstruction.constructed();

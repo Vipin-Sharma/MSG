@@ -3,7 +3,7 @@ package com.jfeatures.msg.codegen.dbmetadata;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
-import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Types;
@@ -19,7 +19,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.core.PreparedStatementCallback;
+import org.springframework.jdbc.core.RowMapper;
 
 @ExtendWith(MockitoExtension.class)
 class SqlMetadataTest {
@@ -28,7 +28,7 @@ class SqlMetadataTest {
     private JdbcTemplate jdbcTemplate;
     
     @Mock
-    private PreparedStatement statement;
+    private ResultSet resultSet;
     
     @Mock
     private ResultSetMetaData resultSetMetaData;
@@ -47,7 +47,16 @@ class SqlMetadataTest {
         
         setupResultSetMetadata(3); // 3 columns
         
-        stubPreparedStatement(query);
+        // Mock the query execution to call our RowMapper
+        when(jdbcTemplate.query(eq(query), any(RowMapper.class))).thenAnswer(invocation -> {
+            RowMapper<ColumnMetadata> rowMapper = invocation.getArgument(1);
+            
+            // Simulate calling the RowMapper with our mocked ResultSet
+            when(resultSet.getMetaData()).thenReturn(resultSetMetaData);
+            rowMapper.mapRow(resultSet, 0);
+            
+            return null; // The actual return is handled by the RowMapper logic
+        });
         
         // When
         List<ColumnMetadata> result = sqlMetadata.getColumnMetadata(query);
@@ -87,49 +96,27 @@ class SqlMetadataTest {
         assertEquals("email", thirdColumn.getColumnName());
         assertEquals("VARCHAR", thirdColumn.getColumnTypeName());
         
-        verify(jdbcTemplate).execute(eq(";" + query), any(PreparedStatementCallback.class));
+        verify(jdbcTemplate).query(eq(query), any(RowMapper.class));
     }
     
     @Test
-    void testGetColumnMetadata_ParameterizedQueryWithNoRows_ReturnsProjectionWithoutExecution() throws SQLException {
-        String query = "SELECT customer_id FROM customers WHERE customer_id = ? AND 1 = 0";
-        setupSingleColumnResultSetMetadata();
-        stubPreparedStatement(query);
-
+    void testGetColumnMetadata_EmptyResult_ReturnsEmptyList() {
+        // Given
+        String query = "SELECT customer_id FROM customers WHERE 1 = 0"; // Query that returns no rows
+        
+        // Mock query to return empty result but still call RowMapper to process metadata
+        when(jdbcTemplate.query(eq(query), any(RowMapper.class))).thenReturn(null);
+        
+        // When
         List<ColumnMetadata> result = sqlMetadata.getColumnMetadata(query);
-
-        assertEquals(1, result.size());
-        assertEquals("customer_id", result.getFirst().getColumnAlias());
-        assertEquals(Types.INTEGER, result.getFirst().getColumnType());
-        verify(statement).getMetaData();
-        verifyNoMoreInteractions(statement);
+        
+        // Then
+        assertNotNull(result);
+        assertEquals(0, result.size());
+        
+        verify(jdbcTemplate).query(eq(query), any(RowMapper.class));
     }
-
-    @Test
-    void testGetColumnMetadata_MissingResultMetadata_FailsClearly() throws SQLException {
-        String query = "SELECT customer_id FROM customers";
-        stubPreparedStatement(query, null);
-
-        IllegalStateException exception = assertThrows(
-            IllegalStateException.class, () -> sqlMetadata.getColumnMetadata(query)
-        );
-
-        assertTrue(exception.getMessage().contains("does not describe any result columns"));
-    }
-
-    private void stubPreparedStatement(String query) throws SQLException {
-        stubPreparedStatement(query, resultSetMetaData);
-    }
-
-    private void stubPreparedStatement(String query, ResultSetMetaData metadata) throws SQLException {
-        when(statement.getMetaData()).thenReturn(metadata);
-        when(jdbcTemplate.execute(eq(";" + query), org.mockito.ArgumentMatchers.<PreparedStatementCallback<List<ColumnMetadata>>>any()))
-            .thenAnswer(invocation -> {
-                PreparedStatementCallback<List<ColumnMetadata>> callback = invocation.getArgument(1);
-                return callback.doInPreparedStatement(statement);
-            });
-    }
-
+    
     @Test
     void testGetColumnMetadata_SingleColumn_ReturnsOneColumnMetadata() throws SQLException {
         // Given
@@ -137,7 +124,15 @@ class SqlMetadataTest {
         
         setupSingleColumnResultSetMetadata();
         
-        stubPreparedStatement(query);
+        // Mock the query execution
+        when(jdbcTemplate.query(eq(query), any(RowMapper.class))).thenAnswer(invocation -> {
+            RowMapper<ColumnMetadata> rowMapper = invocation.getArgument(1);
+            
+            when(resultSet.getMetaData()).thenReturn(resultSetMetaData);
+            rowMapper.mapRow(resultSet, 0);
+            
+            return null;
+        });
         
         // When
         List<ColumnMetadata> result = sqlMetadata.getColumnMetadata(query);
@@ -163,7 +158,15 @@ class SqlMetadataTest {
         
         setupComplexQueryMetadata();
         
-        stubPreparedStatement(query);
+        // Mock the query execution
+        when(jdbcTemplate.query(eq(query), any(RowMapper.class))).thenAnswer(invocation -> {
+            RowMapper<ColumnMetadata> rowMapper = invocation.getArgument(1);
+            
+            when(resultSet.getMetaData()).thenReturn(resultSetMetaData);
+            rowMapper.mapRow(resultSet, 0);
+            
+            return null;
+        });
         
         // When
         List<ColumnMetadata> result = sqlMetadata.getColumnMetadata(query);
@@ -186,7 +189,15 @@ class SqlMetadataTest {
         
         setupAliasedColumnMetadata();
         
-        stubPreparedStatement(query);
+        // Mock the query execution
+        when(jdbcTemplate.query(eq(query), any(RowMapper.class))).thenAnswer(invocation -> {
+            RowMapper<ColumnMetadata> rowMapper = invocation.getArgument(1);
+            
+            when(resultSet.getMetaData()).thenReturn(resultSetMetaData);
+            rowMapper.mapRow(resultSet, 0);
+            
+            return null;
+        });
         
         // When
         List<ColumnMetadata> result = sqlMetadata.getColumnMetadata(query);
@@ -214,7 +225,14 @@ class SqlMetadataTest {
 
         setupSingleColumnResultSetMetadata();
 
-        stubPreparedStatement(query);
+        when(jdbcTemplate.query(eq(query), any(RowMapper.class))).thenAnswer(invocation -> {
+            RowMapper<ColumnMetadata> rowMapper = invocation.getArgument(1);
+
+            when(resultSet.getMetaData()).thenReturn(resultSetMetaData);
+            rowMapper.mapRow(resultSet, 0);
+
+            return null;
+        });
 
         List<ColumnMetadata> result = sqlMetadata.getColumnMetadata(query);
 
@@ -231,7 +249,14 @@ class SqlMetadataTest {
 
         setupSingleColumnResultSetMetadata();
 
-        stubPreparedStatement(query);
+        when(jdbcTemplate.query(eq(query), any(RowMapper.class))).thenAnswer(invocation -> {
+            RowMapper<ColumnMetadata> rowMapper = invocation.getArgument(1);
+
+            when(resultSet.getMetaData()).thenReturn(resultSetMetaData);
+            rowMapper.mapRow(resultSet, 0);
+
+            return null;
+        });
 
         List<ColumnMetadata> result = sqlMetadata.getColumnMetadata(query);
 
@@ -253,7 +278,14 @@ class SqlMetadataTest {
     void testGetColumnMetadata_ValidQueries_Allowed(String query, String description) throws SQLException {
         setupSingleColumnResultSetMetadata();
 
-        stubPreparedStatement(query);
+        when(jdbcTemplate.query(eq(query), any(RowMapper.class))).thenAnswer(invocation -> {
+            RowMapper<ColumnMetadata> rowMapper = invocation.getArgument(1);
+
+            when(resultSet.getMetaData()).thenReturn(resultSetMetaData);
+            rowMapper.mapRow(resultSet, 0);
+
+            return null;
+        });
 
         List<ColumnMetadata> result = sqlMetadata.getColumnMetadata(query);
 
@@ -288,7 +320,7 @@ class SqlMetadataTest {
         String query = "SELECT column1 FROM non_existent_table";
         DataAccessException dataAccessException = new DataAccessException("Invalid SQL syntax") {};
         
-        when(jdbcTemplate.execute(eq(";" + query), any(PreparedStatementCallback.class)))
+        when(jdbcTemplate.query(eq(query), any(RowMapper.class)))
             .thenThrow(dataAccessException);
         
         // When & Then
@@ -298,7 +330,7 @@ class SqlMetadataTest {
         );
         
         assertEquals("Unable to retrieve column metadata from database for the provided SQL query", exception.getMessage());
-        verify(jdbcTemplate).execute(eq(";" + query), any(PreparedStatementCallback.class));
+        verify(jdbcTemplate).query(eq(query), any(RowMapper.class));
     }
     
     @Test
@@ -308,7 +340,15 @@ class SqlMetadataTest {
         
         setupNullableAutoIncrementMetadata();
         
-        stubPreparedStatement(query);
+        // Mock the query execution
+        when(jdbcTemplate.query(eq(query), any(RowMapper.class))).thenAnswer(invocation -> {
+            RowMapper<ColumnMetadata> rowMapper = invocation.getArgument(1);
+            
+            when(resultSet.getMetaData()).thenReturn(resultSetMetaData);
+            rowMapper.mapRow(resultSet, 0);
+            
+            return null;
+        });
         
         // When
         List<ColumnMetadata> result = sqlMetadata.getColumnMetadata(query);
@@ -590,7 +630,12 @@ class SqlMetadataTest {
             when(resultSetMetaData.isSigned(i)).thenReturn(true);
         }
 
-        stubPreparedStatement(query);
+        when(jdbcTemplate.query(eq(query), any(RowMapper.class))).thenAnswer(invocation -> {
+            RowMapper<ColumnMetadata> rowMapper = invocation.getArgument(1);
+            when(resultSet.getMetaData()).thenReturn(resultSetMetaData);
+            rowMapper.mapRow(resultSet, 0);
+            return null;
+        });
 
         List<ColumnMetadata> result = sqlMetadata.getColumnMetadata(query);
 
@@ -624,7 +669,12 @@ class SqlMetadataTest {
         when(resultSetMetaData.isCurrency(1)).thenReturn(true);
         when(resultSetMetaData.isSigned(1)).thenReturn(true);
 
-        stubPreparedStatement(query);
+        when(jdbcTemplate.query(eq(query), any(RowMapper.class))).thenAnswer(invocation -> {
+            RowMapper<ColumnMetadata> rowMapper = invocation.getArgument(1);
+            when(resultSet.getMetaData()).thenReturn(resultSetMetaData);
+            rowMapper.mapRow(resultSet, 0);
+            return null;
+        });
 
         List<ColumnMetadata> result = sqlMetadata.getColumnMetadata(query);
 
