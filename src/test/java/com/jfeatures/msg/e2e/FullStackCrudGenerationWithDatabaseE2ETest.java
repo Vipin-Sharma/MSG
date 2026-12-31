@@ -1,8 +1,17 @@
 package com.jfeatures.msg.e2e;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jfeatures.msg.codegen.MicroServiceGenerator;
+import com.jfeatures.msg.codegen.domain.DatabaseConnection;
+import com.jfeatures.msg.codegen.filesystem.MicroserviceProjectWriter;
 import lombok.extern.slf4j.Slf4j;
 import org.junit.jupiter.api.*;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.testcontainers.containers.MSSQLServerContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -11,6 +20,8 @@ import picocli.CommandLine;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -49,13 +60,11 @@ class FullStackCrudGenerationWithDatabaseE2ETest {
 
     private static Path testOutputDir;
     private static GeneratedMicroserviceValidator validator;
-    private static ApiEndpointTester apiTester;
 
     @BeforeAll
     static void setupDatabaseTestEnvironment() throws IOException {
         testOutputDir = Files.createTempDirectory("msg-fullstack-e2e");
         validator = new GeneratedMicroserviceValidator(testOutputDir);
-        apiTester = new ApiEndpointTester();
         
         // Configure database connection for generated microservices
         System.setProperty("spring.datasource.url", sqlServer.getJdbcUrl());
@@ -147,32 +156,93 @@ class FullStackCrudGenerationWithDatabaseE2ETest {
     @Test
     @Order(4)
     @DisplayName("When microservice started should provide working REST API endpoints")
-    @Disabled("Temporarily disabled - microservice startup with Testcontainers database requires more investigation")
     void whenMicroserviceStartedShouldProvideWorkingRestApiEndpoints() throws Exception {
-        log.info("📋 Testing generated APIs integration...");
-        
-        // Start the generated microservice
-        Process microserviceProcess = apiTester.whenProjectRootProvidedShouldStartGeneratedMicroserviceInSeparateProcess(testOutputDir);
-        
+        var dataSource = new DriverManagerDataSource(
+                sqlServer.getJdbcUrl(), sqlServer.getUsername(), sqlServer.getPassword());
+        var jdbc = new JdbcTemplate(dataSource);
+        var database = new DatabaseConnection(dataSource, jdbc, new NamedParameterJdbcTemplate(dataSource));
+        Map<String, String> environment = Map.of(
+                "SPRING_DATASOURCE_JDBC_URL", sqlServer.getJdbcUrl(),
+                "SPRING_DATASOURCE_USERNAME", sqlServer.getUsername(),
+                "SPRING_DATASOURCE_PASSWORD", sqlServer.getPassword(),
+                "SPRING_DATASOURCE_DRIVER_CLASS_NAME", sqlServer.getDriverClassName());
+
+        String table = "http_customer_" + UUID.randomUUID().toString().replace("-", "");
+        String email = "http.customer@example.test";
+        jdbc.execute("""
+                CREATE TABLE %s (
+                    id int IDENTITY PRIMARY KEY,
+                    first_name varchar(45) NOT NULL,
+                    last_name varchar(45) NOT NULL,
+                    email varchar(50) NOT NULL UNIQUE,
+                    active char(1) NOT NULL
+                )
+                """.formatted(table));
         try {
-            // The ApiEndpointTester already waits for service to be ready internally
-            assertThat(microserviceProcess).isNotNull();
-            assertThat(microserviceProcess.isAlive()).isTrue();
-
-            // Test API endpoints
-            apiTester.whenPostRequestSentShouldCreateCustomerThroughRestEndpointSuccessfully();
-            apiTester.whenGetRequestSentShouldRetrieveCustomerDataThroughRestEndpointSuccessfully();
-            apiTester.whenPutRequestSentShouldUpdateCustomerDataThroughRestEndpointSuccessfully();
-            apiTester.whenDeleteRequestSentShouldRemoveCustomerThroughRestEndpointSuccessfully();
-            apiTester.whenServiceStartedShouldRespondToHealthChecksIndicatingAvailability();
-
-            log.info("✅ Generated APIs integration testing completed successfully");
-
-        } finally {
-            if (microserviceProcess != null && microserviceProcess.isAlive()) {
-                microserviceProcess.destroyForcibly();
+            try (var insert = generateAndStart("insert", """
+                    INSERT INTO %s (first_name, last_name, email, active)
+                    VALUES (?, ?, ?, ?)
+                    """.formatted(table), database, environment)) {
+                var response = insert.request(HttpMethod.POST, "/api/customer", Map.of(
+                        "firstName", "Http", "lastName", "Customer", "email", email, "active", "Y"),
+                        String.class);
+                assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
             }
+
+            int id = jdbc.queryForObject("SELECT id FROM " + table + " WHERE email = ?", Integer.class, email);
+            String selectPath = "/api/Customer?active=Y&id=" + id;
+
+            try (var select = generateAndStart("select", """
+                    SELECT id AS customer_id, first_name, last_name, email, active
+                    FROM %s WHERE active = ? AND id = ?
+                    """.formatted(table), database, environment)) {
+                assertCustomer(select, selectPath, id, "Http", email);
+
+                try (var update = generateAndStart("update", """
+                        UPDATE %s SET first_name = ? WHERE id = ?
+                        """.formatted(table), database, environment)) {
+                    var response = update.request(HttpMethod.PUT, "/api/customer/" + id,
+                            Map.of("firstName", "Updated"), Void.class);
+                    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+                }
+                assertCustomer(select, selectPath, id, "Updated", email);
+
+                try (var delete = generateAndStart("delete", """
+                        DELETE FROM %s WHERE id = ?
+                        """.formatted(table), database, environment)) {
+                    var response = delete.request(HttpMethod.DELETE, "/api/customer?id=" + id,
+                            null, Void.class);
+                    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
+                }
+                var response = select.request(HttpMethod.GET, selectPath, null, JsonNode.class);
+                assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+                assertThat(response.getBody()).isNotNull();
+                assertThat(response.getBody().isArray()).isTrue();
+                assertThat(response.getBody().size()).isZero();
+                assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM " + table + " WHERE id = ?",
+                        Integer.class, id)).isZero();
+            }
+        } finally {
+            jdbc.execute("DROP TABLE " + table);
         }
+    }
+
+    private static ApiEndpointTester generateAndStart(String operation, String sql, DatabaseConnection database,
+                                                      Map<String, String> environment) throws Exception {
+        Path project = testOutputDir.resolve("http-" + operation);
+        var generated = new MicroServiceGenerator().generateMicroserviceFromSql(sql, "Customer", database);
+        new MicroserviceProjectWriter().writeMicroserviceProject(generated, project.toString());
+        return ApiEndpointTester.start(project, environment);
+    }
+
+    private static void assertCustomer(ApiEndpointTester service, String path, int id, String firstName,
+                                       String email) throws Exception {
+        var response = service.request(HttpMethod.GET, path, null, JsonNode.class);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        var expected = new ObjectMapper().readTree("""
+                [{"customerId":%d,"firstName":"%s","lastName":"Customer","email":"%s","active":"Y"}]
+                """.formatted(id, firstName, email));
+        assertThat(response.getBody()).isEqualTo(expected);
     }
 
     @Test
