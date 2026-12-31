@@ -1,10 +1,17 @@
 package com.jfeatures.msg.codegen.dbmetadata;
 
+import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import javax.sql.DataSource;
+import net.sf.jsqlparser.JSQLParserException;
+import net.sf.jsqlparser.parser.CCJSqlParserUtil;
+import net.sf.jsqlparser.statement.Statement;
+import net.sf.jsqlparser.statement.select.Select;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -20,6 +27,53 @@ public class SqlMetadata {
 
     public SqlMetadata(JdbcTemplate jdbcTemplate) {
         this.jdbcTemplate = jdbcTemplate;
+    }
+
+    public List<ColumnMetadata> readSelectColumnMetadata(String sql) throws SQLException {
+        String metadataSql = sqlForSelectMetadataLookup(sql);
+        DataSource dataSource = jdbcTemplate.getDataSource();
+        if (dataSource == null) {
+            throw new IllegalStateException("A data source is required to read SELECT column metadata");
+        }
+
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement statement = connection.prepareStatement(metadataSql)) {
+            ResultSetMetaData metadata = statement.getMetaData();
+            int columnCount = metadata == null ? 0 : metadata.getColumnCount();
+            if (columnCount == 0) {
+                throw new IllegalStateException("The provided SQL query does not describe any result columns");
+            }
+
+            List<ColumnMetadata> columns = new ArrayList<>(columnCount);
+            for (int index = 1; index <= columnCount; index++) {
+                ColumnMetadata column = new ColumnMetadata();
+                column.setColumnName(metadata.getColumnName(index));
+                column.setColumnAlias(metadata.getColumnLabel(index));
+                column.setColumnTypeName(metadata.getColumnTypeName(index));
+                column.setColumnClassName(metadata.getColumnClassName(index));
+                columns.add(column);
+            }
+            return columns;
+        }
+    }
+
+    private String sqlForSelectMetadataLookup(String sql) {
+        if (sql == null || sql.isBlank()) {
+            throw new IllegalArgumentException("A single SELECT statement is required");
+        }
+
+        List<Statement> statements;
+        try {
+            statements = CCJSqlParserUtil.parseStatements(sql, parser -> parser.withSquareBracketQuotation(true));
+        } catch (JSQLParserException e) {
+            throw new IllegalArgumentException("A single SELECT statement is required", e);
+        }
+        if (statements.size() != 1 || !(statements.getFirst() instanceof Select select)) {
+            throw new IllegalArgumentException("A single SELECT statement is required");
+        }
+
+        // SQL Server's driver prefixes SET FMTONLY ON. A top-level WITH clause needs that statement terminated.
+        return select.getWithItemsList() == null || select.getWithItemsList().isEmpty() ? sql : ";" + sql;
     }
 
     public List<ColumnMetadata> getColumnMetadata(String query) {
