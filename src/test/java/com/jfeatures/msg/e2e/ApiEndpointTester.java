@@ -1,341 +1,148 @@
 package com.jfeatures.msg.e2e;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import lombok.extern.slf4j.Slf4j;
-import org.springframework.http.*;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestTemplate;
-import org.springframework.web.client.HttpStatusCodeException;
 
-import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStreamReader;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.time.Instant;
-import java.time.LocalDateTime;
-import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-@Slf4j
+/** Builds and runs a generated Spring Boot service for HTTP assertions. */
+final class ApiEndpointTester implements AutoCloseable {
 
-/**
- * Comprehensive REST API endpoint testing utility for generated microservices.
- * 
- * PURPOSE: This utility class validates that generated Spring Boot microservices provide
- * functional REST API endpoints that correctly handle HTTP requests and responses.
- * 
- * WHAT IT TESTS:
- * - Complete CRUD REST API functionality (POST, GET, PUT, DELETE)
- * - HTTP status code validation for all endpoint types
- * - Request/response data structure validation
- * - Service health and availability checks
- * - Microservice lifecycle management (start/stop processes)
- * - JSON response structure and format validation
- * - Error handling for various HTTP client scenarios
- * 
- * EXECUTION: Requires running Spring Boot microservice instance (started via Maven).
- * 
- * NAMING CONVENTION: All methods follow "when[RequestType/Context]Should[ExpectedBehavior]" pattern.
- * 
- * INTEGRATION: Used by full-stack E2E tests to validate generated microservice APIs.
- */
-public class ApiEndpointTester {
-    
-    private final RestTemplate restTemplate;
-    private final ObjectMapper objectMapper;
+    private static final Pattern TOMCAT_PORT = Pattern.compile("Tomcat started on port (\\d+)");
+    private static final Duration STARTUP_TIMEOUT = Duration.ofSeconds(45);
+    private final Process process;
+    private final RestTemplate client;
     private final String baseUrl;
-    
-    public ApiEndpointTester() {
-        this.restTemplate = new RestTemplate();
-        this.objectMapper = new ObjectMapper();
-        this.baseUrl = "http://localhost:8080/api";
+    private final Path serviceLog;
+    private final String password;
+
+    private ApiEndpointTester(Process process, RestTemplate client, String baseUrl, Path serviceLog,
+                              String password) {
+        this.process = process;
+        this.client = client;
+        this.baseUrl = baseUrl;
+        this.serviceLog = serviceLog;
+        this.password = password;
     }
-    
-    /**
-     * When project root provided should start generated microservice in separate process.
-     */
-    public Process whenProjectRootProvidedShouldStartGeneratedMicroserviceInSeparateProcess(Path projectRoot) throws IOException, InterruptedException {
-        log.info("Starting microservice from: " + projectRoot);
-        
-        // Build JVM arguments including database configuration from system properties
-        StringBuilder jvmArgs = new StringBuilder("-Dserver.port=8080");
-        
-        // Pass database configuration if available
-        String datasourceUrl = System.getProperty("spring.datasource.url");
-        String datasourceUsername = System.getProperty("spring.datasource.username"); 
-        String datasourcePassword = System.getProperty("spring.datasource.password");
-        String datasourceDriver = System.getProperty("spring.datasource.driver-class-name");
-        
-        if (datasourceUrl != null) {
-            jvmArgs.append(" -Dspring.datasource.url=").append(datasourceUrl);
-        }
-        if (datasourceUsername != null) {
-            jvmArgs.append(" -Dspring.datasource.username=").append(datasourceUsername);
-        }
-        if (datasourcePassword != null) {
-            jvmArgs.append(" -Dspring.datasource.password=").append(datasourcePassword);
-        }
-        if (datasourceDriver != null) {
-            jvmArgs.append(" -Dspring.datasource.driver-class-name=").append(datasourceDriver);
-        }
-        
-        log.info("🔧 Starting microservice with JVM args: " + jvmArgs.toString());
-        
-        ProcessBuilder processBuilder = new ProcessBuilder(
-            "mvn", "spring-boot:run", 
-            "-Dspring-boot.run.jvmArguments=" + jvmArgs.toString()
-        );
-        processBuilder.directory(projectRoot.toFile());
-        processBuilder.redirectErrorStream(true);
-        
-        Process process = processBuilder.start();
-        
-        // Monitor process output to detect when it's ready
-        new Thread(() -> {
-            try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(process.getInputStream()))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    log.info("[MICROSERVICE] " + line);
-                }
-            } catch (IOException e) {
-                log.error("Error reading microservice output: " + e.getMessage());
+
+    static ApiEndpointTester start(Path project, Map<String, String> databaseEnvironment)
+            throws IOException, InterruptedException {
+        Path buildLog = project.resolve("maven-build.log");
+        Process build = new ProcessBuilder("mvn", "-B", "-ntp", "package")
+                .directory(project.toFile())
+                .redirectErrorStream(true)
+                .redirectOutput(buildLog.toFile())
+                .start();
+        try {
+            if (!build.waitFor(120, TimeUnit.SECONDS) || build.exitValue() != 0) {
+                throw new AssertionError("Generated project build failed for " + project.getFileName()
+                        + System.lineSeparator() + Files.readString(buildLog));
             }
-        }).start();
-        
-        // Wait for service to be ready (check health endpoint or similar)
-        whenServiceStartingShouldWaitUntilReadyToAcceptHttpRequests();
-        
-        log.info("✅ Microservice started successfully");
-        return process;
-    }
-    
-    /**
-     * When process running should stop microservice gracefully.
-     */
-    public void whenProcessRunningShouldStopMicroserviceGracefully(Process process) {
-        if (process != null && process.isAlive()) {
-            process.destroy();
-            try {
-                boolean terminated = process.waitFor(10, TimeUnit.SECONDS);
-                if (!terminated) {
-                    process.destroyForcibly();
+        } finally {
+            stop(build);
+        }
+
+        Path jar;
+        try (var artifacts = Files.list(project.resolve("target"))) {
+            List<Path> jars = artifacts.filter(path -> path.toString().endsWith(".jar")).toList();
+            assertThat(jars).as("Executable jar for " + project.getFileName()).hasSize(1);
+            jar = jars.getFirst();
+        }
+
+        Path serviceLog = project.resolve("service.log");
+        String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        ProcessBuilder launch = new ProcessBuilder(java, "-jar", jar.toString(),
+                "--server.address=127.0.0.1", "--server.port=0")
+                .directory(project.toFile())
+                .redirectErrorStream(true)
+                .redirectOutput(serviceLog.toFile());
+        launch.environment().putAll(databaseEnvironment);
+        String password = databaseEnvironment.get("SPRING_DATASOURCE_PASSWORD");
+        Process process = launch.start();
+
+        var timeout = new SimpleClientHttpRequestFactory();
+        timeout.setConnectTimeout(Duration.ofSeconds(1));
+        timeout.setReadTimeout(Duration.ofSeconds(2));
+        RestTemplate client = new RestTemplate(timeout);
+        boolean ready = false;
+        try {
+            long deadline = System.nanoTime() + STARTUP_TIMEOUT.toNanos();
+            while (process.isAlive() && System.nanoTime() < deadline) {
+                var port = TOMCAT_PORT.matcher(Files.readString(serviceLog));
+                if (port.find()) {
+                    String baseUrl = "http://127.0.0.1:" + port.group(1);
+                    try {
+                        if (client.getForEntity(baseUrl + "/actuator/health", String.class)
+                                .getStatusCode() == HttpStatus.OK) {
+                            ready = true;
+                            return new ApiEndpointTester(process, client, baseUrl, serviceLog, password);
+                        }
+                    } catch (RestClientException unavailable) {
+                        // The application or its database connection is still starting.
+                    }
                 }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+                TimeUnit.MILLISECONDS.sleep(250);
+            }
+            String diagnostics = Files.readString(serviceLog)
+                    .replace(password, "[redacted]");
+            throw new AssertionError("Generated service did not become healthy for " + project.getFileName()
+                    + System.lineSeparator() + diagnostics);
+        } finally {
+            if (!ready) {
+                stop(process);
+            }
+        }
+    }
+
+    <T> ResponseEntity<T> request(HttpMethod method, String path, Map<String, Object> payload,
+                                  Class<T> responseType) throws IOException {
+        HttpHeaders headers = new HttpHeaders();
+        if (payload != null) {
+            headers.setContentType(MediaType.APPLICATION_JSON);
+        }
+        try {
+            return client.exchange(baseUrl + path, method, new HttpEntity<>(payload, headers), responseType);
+        } catch (RestClientException failure) {
+            String diagnostics = Files.readString(serviceLog).replace(password, "[redacted]");
+            throw new AssertionError(method + " " + path + " failed" + System.lineSeparator() + diagnostics,
+                    failure);
+        }
+    }
+
+    @Override
+    public void close() {
+        stop(process);
+    }
+
+    private static void stop(Process process) {
+        List<ProcessHandle> descendants = process.descendants().toList();
+        descendants.forEach(ProcessHandle::destroy);
+        process.destroy();
+        try {
+            process.waitFor(5, TimeUnit.SECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } finally {
+            descendants.stream().filter(ProcessHandle::isAlive).forEach(ProcessHandle::destroyForcibly);
+            if (process.isAlive()) {
                 process.destroyForcibly();
             }
-        }
-        log.info("✅ Microservice stopped");
-    }
-    
-    /**
-     * When POST request sent should create customer through REST endpoint successfully.
-     */
-    public void whenPostRequestSentShouldCreateCustomerThroughRestEndpointSuccessfully() {
-        log.info("Testing CREATE customer endpoint...");
-        
-        Map<String, Object> customerData = new HashMap<>();
-        customerData.put("firstName", "TestFirstName");
-        customerData.put("lastName", "TestLastName");
-        customerData.put("email", "test.customer@example.com");
-        customerData.put("addressId", 1);
-        customerData.put("active", "Y");
-        
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        HttpEntity<Map<String, Object>> request = new HttpEntity<>(customerData, headers);
-        
-        try {
-            ResponseEntity<String> response = restTemplate.postForEntity(
-                baseUrl + "/customer", request, String.class);
-            
-            assertThat(response.getStatusCode())
-                    .as("CREATE endpoint should return success status")
-                    .isIn(HttpStatus.CREATED, HttpStatus.OK);
-            
-            log.info("✅ CREATE customer endpoint test passed");
-            
-        } catch (HttpStatusCodeException e) {
-            log.info("CREATE endpoint response: " + e.getStatusCode() + " - " + e.getResponseBodyAsString());
-            // For E2E testing, we'll consider this a pass if we get a proper HTTP response
-            assertThat(e.getStatusCode().is4xxClientError() || e.getStatusCode().is2xxSuccessful())
-                    .as("Should get a proper HTTP response from CREATE endpoint")
-                    .isTrue();
-        }
-    }
-    
-    /**
-     * When GET request sent should retrieve customer data through REST endpoint successfully.
-     */
-    public void whenGetRequestSentShouldRetrieveCustomerDataThroughRestEndpointSuccessfully() {
-        log.info("Testing GET customer endpoint...");
-        
-        try {
-            ResponseEntity<String> response = restTemplate.getForEntity(
-                baseUrl + "/customer?active=Y&customerId=1", String.class);
-            
-            assertThat(response.getStatusCode())
-                    .as("GET endpoint should return success status")
-                    .isIn(HttpStatus.OK, HttpStatus.NOT_FOUND);
-            
-            if (response.getStatusCode() == HttpStatus.OK) {
-                // Validate JSON response structure if data exists
-                whenJsonResponseReceivedShouldValidateProperStructureAndFormat(response.getBody());
-            }
-            
-            log.info("✅ GET customer endpoint test passed");
-            
-        } catch (HttpStatusCodeException e) {
-            log.info("GET endpoint response: " + e.getStatusCode() + " - " + e.getResponseBodyAsString());
-            // Accept various valid HTTP responses
-            assertThat(e.getStatusCode().is4xxClientError() || e.getStatusCode().is2xxSuccessful())
-                    .as("Should get a proper HTTP response from GET endpoint")
-                    .isTrue();
-        }
-    }
-    
-    /**
-     * When PUT request sent should update customer data through REST endpoint successfully.
-     */
-    public void whenPutRequestSentShouldUpdateCustomerDataThroughRestEndpointSuccessfully() {
-        log.info("Testing UPDATE customer endpoint...");
-        
-        Map<String, Object> updateData = new HashMap<>();
-        updateData.put("firstName", "UpdatedFirstName");
-        updateData.put("lastName", "UpdatedLastName");
-        updateData.put("email", "updated.customer@example.com");
-        updateData.put("lastUpdate", LocalDateTime.now().toString());
-        updateData.put("customerId", 1);
-        updateData.put("active", "Y");
-        
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        HttpEntity<Map<String, Object>> request = new HttpEntity<>(updateData, headers);
-        
-        try {
-            ResponseEntity<String> response = restTemplate.exchange(
-                baseUrl + "/customer", HttpMethod.PUT, request, String.class);
-            
-            assertThat(response.getStatusCode())
-                    .as("UPDATE endpoint should return success status")
-                    .isIn(HttpStatus.OK, HttpStatus.NO_CONTENT);
-            
-            log.info("✅ UPDATE customer endpoint test passed");
-            
-        } catch (HttpStatusCodeException e) {
-            log.info("UPDATE endpoint response: " + e.getStatusCode() + " - " + e.getResponseBodyAsString());
-            // Accept various valid HTTP responses
-            assertThat(e.getStatusCode().is4xxClientError() || e.getStatusCode().is2xxSuccessful())
-                    .as("Should get a proper HTTP response from UPDATE endpoint")
-                    .isTrue();
-        }
-    }
-    
-    /**
-     * When DELETE request sent should remove customer through REST endpoint successfully.
-     */
-    public void whenDeleteRequestSentShouldRemoveCustomerThroughRestEndpointSuccessfully() {
-        log.info("Testing DELETE customer endpoint...");
-        
-        try {
-            ResponseEntity<String> response = restTemplate.exchange(
-                baseUrl + "/customer?customerId=1&active=Y", 
-                HttpMethod.DELETE, null, String.class);
-            
-            assertThat(response.getStatusCode())
-                    .as("DELETE endpoint should return success status")
-                    .isIn(HttpStatus.NO_CONTENT, HttpStatus.OK);
-            
-            log.info("✅ DELETE customer endpoint test passed");
-            
-        } catch (HttpStatusCodeException e) {
-            log.info("DELETE endpoint response: " + e.getStatusCode() + " - " + e.getResponseBodyAsString());
-            // Accept various valid HTTP responses
-            assertThat(e.getStatusCode().is4xxClientError() || e.getStatusCode().is2xxSuccessful())
-                    .as("Should get a proper HTTP response from DELETE endpoint")
-                    .isTrue();
-        }
-    }
-    
-    /**
-     * When service started should respond to health checks indicating availability.
-     */
-    public void whenServiceStartedShouldRespondToHealthChecksIndicatingAvailability() {
-        try {
-            ResponseEntity<String> response = restTemplate.getForEntity(
-                "http://localhost:8080/actuator/health", String.class);
-            
-            assertThat(response.getStatusCode())
-                    .as("Health endpoint should be accessible")
-                    .isEqualTo(HttpStatus.OK);
-                    
-        } catch (Exception e) {
-            // Health endpoint might not be available, try root endpoint
-            try {
-                ResponseEntity<String> rootResponse = restTemplate.getForEntity(
-                    "http://localhost:8080/", String.class);
-                    
-                assertThat(rootResponse.getStatusCode().is2xxSuccessful() || 
-                          rootResponse.getStatusCode().is4xxClientError())
-                        .as("Service should be responding")
-                        .isTrue();
-                        
-            } catch (Exception rootException) {
-                throw new AssertionError("Service is not responding: " + rootException.getMessage());
-            }
-        }
-    }
-    
-    /**
-     * When service starting should wait until ready to accept HTTP requests.
-     */
-    private void whenServiceStartingShouldWaitUntilReadyToAcceptHttpRequests() throws InterruptedException {
-        Duration maxWaitTime = Duration.ofSeconds(30);
-        Duration pollInterval = Duration.ofSeconds(1);
-        Instant startTime = Instant.now();
-
-        while (Duration.between(startTime, Instant.now()).compareTo(maxWaitTime) < 0) {
-            try {
-                whenServiceStartedShouldRespondToHealthChecksIndicatingAvailability();
-                log.info("Service is ready after " + Duration.between(startTime, Instant.now()).toSeconds() + " seconds");
-                return;
-            } catch (Exception e) {
-                // Service not ready yet, wait before next attempt using TimeUnit for better semantics
-                TimeUnit.MILLISECONDS.sleep(pollInterval.toMillis());
-            }
-        }
-
-        throw new RuntimeException("Service did not start within " + maxWaitTime.toSeconds() + " seconds");
-    }
-    
-    /**
-     * When JSON response received should validate proper structure and format.
-     */
-    private void whenJsonResponseReceivedShouldValidateProperStructureAndFormat(String jsonResponse) {
-        try {
-            JsonNode jsonNode = objectMapper.readTree(jsonResponse);
-            
-            assertThat(jsonNode)
-                    .as("Response should be valid JSON")
-                    .isNotNull();
-            
-            // If it's an array, it should have proper structure
-            if (jsonNode.isArray()) {
-                assertThat(jsonNode.size())
-                        .as("Array response should be valid")
-                        .isGreaterThanOrEqualTo(0);
-            }
-            
-            log.info("✅ JSON response validation passed");
-            
-        } catch (Exception e) {
-            log.info("Warning: Could not validate JSON response: " + e.getMessage());
-            // Don't fail the test for JSON validation issues
         }
     }
 }
