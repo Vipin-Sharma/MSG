@@ -1,6 +1,5 @@
 package com.jfeatures.msg.codegen;
 
-import com.github.vertical_blank.sqlformatter.SqlFormatter;
 import com.jfeatures.msg.codegen.constants.CodeGenerationConstants;
 import com.jfeatures.msg.codegen.dbmetadata.ColumnMetadata;
 import com.jfeatures.msg.codegen.dbmetadata.UpdateMetadata;
@@ -46,7 +45,7 @@ public class GenerateUpdateDAO {
         // Generate SQL constant using text block for better readability
         String namedParameterSql = generateNamedParameterSql(updateMetadata);
         FieldSpec sqlConstant = FieldBuilders.sqlField(
-        SqlFormatter.format(namedParameterSql), CodeGenerationConstants.SQL_FIELD_NAME);
+                namedParameterSql, CodeGenerationConstants.SQL_FIELD_NAME);
 
         // Constructor using shared MethodBuilders utility
         MethodSpec constructorSpec = MethodBuilders.jdbcTemplateConstructor(jdbcTemplateInstanceFieldName);

@@ -138,7 +138,7 @@ class GenerateUpdateDAOTest {
         
         assertNotNull(javaFile);  // Research showed it doesn't throw exception
         String code = javaFile.toString();
-        assertTrue(code.contains("SET\n  WHERE"));  // Invalid SQL pattern observed in research
+        assertTrue(code.replaceAll("\\s+", " ").contains("SET WHERE"));  // Invalid SQL pattern observed in research
     }
 
     @Test
@@ -156,17 +156,16 @@ class GenerateUpdateDAOTest {
     }
 
     @Test
-    void testCreateUpdateDAO_GeneratesCorrectSQLFormat() throws Exception {
+    void testCreateUpdateDAO_GeneratesSQLWithNamedParameters() throws Exception {
         JavaFile javaFile = GenerateUpdateDAO.createUpdateDAO("Customer", validMetadata);
         
         String code = javaFile.toString();
-        // Based on research: SQL uses named parameters with =: syntax (no spaces)
         assertTrue(code.contains("UPDATE"));
         assertTrue(code.contains("customers"));
-        assertTrue(code.contains("=: customerName"));  // Named parameter format
-        assertTrue(code.contains("=: status"));
+        assertTrue(code.contains(":customerName"));
+        assertTrue(code.contains(":status"));
         assertTrue(code.contains("WHERE"));
-        assertTrue(code.contains("=: customerId"));
+        assertTrue(code.contains(":customerId"));
     }
 
     @Test

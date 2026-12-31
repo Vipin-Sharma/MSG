@@ -1,6 +1,5 @@
 package com.jfeatures.msg.codegen;
 
-import com.github.vertical_blank.sqlformatter.SqlFormatter;
 import com.jfeatures.msg.codegen.constants.CodeGenerationConstants;
 import com.jfeatures.msg.codegen.dbmetadata.ColumnMetadata;
 import com.jfeatures.msg.codegen.dbmetadata.InsertMetadata;
@@ -60,10 +59,9 @@ public class GenerateInsertDAO {
         
         // Generate INSERT SQL with named parameters
         String insertSql = generateInsertSql(insertMetadata);
-        String formattedSql = SqlFormatter.format(insertSql);
         
         // Use shared field builder for SQL definition
-        FieldSpec sqlFieldSpec = FieldBuilders.sqlField(formattedSql, CodeGenerationConstants.SQL_FIELD_NAME);
+        FieldSpec sqlFieldSpec = FieldBuilders.sqlField(insertSql, CodeGenerationConstants.SQL_FIELD_NAME);
         
         // DTO type
         TypeName insertDtoTypeName = JavaPoetTypeNameBuilder.buildJavaPoetTypeNameForClass(businessPurposeOfSQL, "dto", "InsertDTO");
