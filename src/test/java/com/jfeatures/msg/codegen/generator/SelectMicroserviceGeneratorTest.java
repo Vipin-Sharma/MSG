@@ -11,13 +11,20 @@ import com.jfeatures.msg.codegen.domain.DatabaseConnection;
 import com.jfeatures.msg.codegen.domain.GeneratedMicroservice;
 import com.jfeatures.msg.codegen.util.SqlStatementType;
 import com.jfeatures.msg.controller.CodeGenController;
+import java.sql.Connection;
+import java.sql.ParameterMetaData;
+import java.sql.PreparedStatement;
+import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
+import java.sql.Types;
 import java.util.ArrayList;
 import java.util.List;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -85,6 +92,85 @@ class SelectMicroserviceGeneratorTest {
         lenient().when(databaseConnection.dataSource()).thenReturn(dataSource);
     }
     
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "SELECT shipment_code FROM shipments WHERE shipment_id = ? | ''",
+        "WITH recent AS (SELECT shipment_code, shipment_id FROM shipments) "
+            + "SELECT shipment_code FROM recent WHERE shipment_id = ? | ;"
+    })
+    void generatesDtoAndDaoFromCallerProjection(String sql, String metadataPrefix) throws Exception {
+        Connection connection = mock(Connection.class);
+        PreparedStatement columnsStatement = mock(PreparedStatement.class);
+        PreparedStatement parametersStatement = mock(PreparedStatement.class);
+        ResultSetMetaData columns = mock(ResultSetMetaData.class);
+        ParameterMetaData parameters = mock(ParameterMetaData.class);
+        when(jdbcTemplate.getDataSource()).thenReturn(dataSource);
+        when(dataSource.getConnection()).thenReturn(connection);
+        when(connection.prepareStatement(metadataPrefix + sql)).thenReturn(columnsStatement, parametersStatement);
+        if (!metadataPrefix.isEmpty()) {
+            when(connection.prepareStatement(sql)).thenReturn(parametersStatement);
+        }
+        when(columnsStatement.getMetaData()).thenReturn(columns);
+        when(columns.getColumnCount()).thenReturn(1);
+        when(columns.getColumnName(1)).thenReturn("shipment_code");
+        when(columns.getColumnLabel(1)).thenReturn("shipment_code");
+        when(columns.getColumnTypeName(1)).thenReturn("varchar");
+        when(columns.getColumnClassName(1)).thenReturn(String.class.getName());
+        when(parametersStatement.getParameterMetaData()).thenReturn(parameters);
+        when(parameters.getParameterCount()).thenReturn(1);
+        when(parameters.getParameterType(1)).thenReturn(Types.INTEGER);
+
+        GeneratedMicroservice result = assertDoesNotThrow(
+            () -> generator.generateSelectMicroservice(sql, "Shipment", databaseConnection)
+        );
+
+        assertEquals(List.of("shipmentCode"),
+            result.dtoFile().typeSpec.fieldSpecs.stream().map(field -> field.name).toList());
+        assertTrue(result.daoFile().toString().contains("getString(\"shipment_code\")"));
+        assertTrue(result.daoFile().toString().contains("shipments"));
+        var preparation = inOrder(connection, columnsStatement, parametersStatement);
+        preparation.verify(connection).prepareStatement(metadataPrefix + sql);
+        preparation.verify(columnsStatement).getMetaData();
+        preparation.verify(columnsStatement).close();
+        preparation.verify(connection).prepareStatement(sql);
+        preparation.verify(parametersStatement).getParameterMetaData();
+        preparation.verify(parametersStatement).close();
+        verify(connection, times(2)).close();
+        verifyNoMoreInteractions(columnsStatement, parametersStatement);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "SELECT shipment_code FROM shipments; SELECT shipment_id FROM shipments",
+        "SELECT FROM"
+    })
+    void rejectsInvalidSqlBeforeOpeningConnection(String sql) {
+        IllegalArgumentException exception = assertThrows(IllegalArgumentException.class,
+            () -> generator.generateSelectMicroservice(sql, "Shipment", databaseConnection));
+
+        assertEquals("A single SELECT statement is required", exception.getMessage());
+        verifyNoInteractions(dataSource);
+    }
+
+    @Test
+    void reportsMissingResultMetadataFromDriver() throws Exception {
+        String sql = "SELECT shipment_code FROM shipments";
+        Connection connection = mock(Connection.class);
+        PreparedStatement statement = mock(PreparedStatement.class);
+        when(jdbcTemplate.getDataSource()).thenReturn(dataSource);
+        when(dataSource.getConnection()).thenReturn(connection);
+        when(connection.prepareStatement(sql)).thenReturn(statement);
+        when(statement.getMetaData()).thenReturn(null);
+
+        IllegalStateException exception = assertThrows(IllegalStateException.class,
+            () -> generator.generateSelectMicroservice(sql, "Shipment", databaseConnection));
+
+        assertEquals("The provided SQL query does not describe any result columns", exception.getMessage());
+        verify(statement).close();
+        verify(connection).close();
+        verifyNoMoreInteractions(statement);
+    }
+
     @Test
     void testGenerateSelectMicroservice_ValidInput_ReturnsGeneratedMicroservice() throws Exception {
         // Given
@@ -99,7 +185,7 @@ class SelectMicroserviceGeneratorTest {
                  }
              });
              var controllerMockedConstruction = mockConstruction(CodeGenController.class, (mock, context) -> {
-                 when(mock.selectColumnMetadata()).thenReturn(mockColumnMetadata);
+                 when(mock.selectColumnMetadata(sql)).thenReturn(mockColumnMetadata);
              });
              var extractorMockedConstruction = mockConstruction(ParameterMetadataExtractor.class, (mock, context) -> {
                  when(mock.extractParameters(sql)).thenReturn(mockParameters);
@@ -127,7 +213,7 @@ class SelectMicroserviceGeneratorTest {
             assertEquals(1, controllerConstructedMocks.size());
             assertEquals(1, extractorConstructedMocks.size());
             
-            verify(controllerConstructedMocks.get(0)).selectColumnMetadata();
+            verify(controllerConstructedMocks.get(0)).selectColumnMetadata(sql);
             verify(extractorConstructedMocks.get(0)).extractParameters(sql);
         }
     }
@@ -223,7 +309,7 @@ class SelectMicroserviceGeneratorTest {
                  }
              });
              var controllerMockedConstruction = mockConstruction(CodeGenController.class, (mock, context) -> {
-                 when(mock.selectColumnMetadata()).thenReturn(mockColumnMetadata);
+                 when(mock.selectColumnMetadata(sql)).thenReturn(mockColumnMetadata);
              });
              var extractorMockedConstruction = mockConstruction(ParameterMetadataExtractor.class, (mock, context) -> {
                  when(mock.extractParameters(sql)).thenThrow(sqlException);
@@ -254,7 +340,7 @@ class SelectMicroserviceGeneratorTest {
                  }
              });
              var controllerMockedConstruction = mockConstruction(CodeGenController.class, (mock, context) -> {
-                 when(mock.selectColumnMetadata()).thenThrow(metadataException);
+                 when(mock.selectColumnMetadata(sql)).thenThrow(metadataException);
              })) {
             
             // When & Then
@@ -325,7 +411,7 @@ class SelectMicroserviceGeneratorTest {
                  }
              });
              var controllerMockedConstruction = mockConstruction(CodeGenController.class, (mock, context) -> {
-                 when(mock.selectColumnMetadata()).thenReturn(complexColumnMetadata);
+                 when(mock.selectColumnMetadata(complexSql)).thenReturn(complexColumnMetadata);
              });
              var extractorMockedConstruction = mockConstruction(ParameterMetadataExtractor.class, (mock, context) -> {
                  when(mock.extractParameters(complexSql)).thenReturn(complexParameters);
@@ -346,7 +432,7 @@ class SelectMicroserviceGeneratorTest {
             assertEquals(1, controllerConstructedMocks.size());
             assertEquals(1, extractorConstructedMocks.size());
             
-            verify(controllerConstructedMocks.get(0)).selectColumnMetadata();
+            verify(controllerConstructedMocks.get(0)).selectColumnMetadata(complexSql);
             verify(extractorConstructedMocks.get(0)).extractParameters(complexSql);
         }
     }
@@ -366,7 +452,7 @@ class SelectMicroserviceGeneratorTest {
                  }
              });
              var controllerMockedConstruction = mockConstruction(CodeGenController.class, (mock, context) -> {
-                 when(mock.selectColumnMetadata()).thenReturn(mockColumnMetadata);
+                 when(mock.selectColumnMetadata(sqlWithoutParams)).thenReturn(mockColumnMetadata);
              });
              var extractorMockedConstruction = mockConstruction(ParameterMetadataExtractor.class, (mock, context) -> {
                  when(mock.extractParameters(sqlWithoutParams)).thenReturn(emptyParameters);

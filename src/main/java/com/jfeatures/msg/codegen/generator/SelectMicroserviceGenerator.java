@@ -49,7 +49,7 @@ public class SelectMicroserviceGenerator {
         // Extract metadata from database for SELECT columns
         SqlMetadata sqlMetadata = new SqlMetadata(databaseConnection.jdbcTemplate());
         CodeGenController codeGenController = new CodeGenController(sqlMetadata);
-        List<ColumnMetadata> resultSetColumnDefinitions = codeGenController.selectColumnMetadata();
+        List<ColumnMetadata> resultSetColumnDefinitions = codeGenController.selectColumnMetadata(sql);
         
         // Extract SQL parameters from WHERE clause
         ArrayList<DBColumn> sqlWhereClauseParameters = extractSqlParametersFromStatement(sql, databaseConnection);
