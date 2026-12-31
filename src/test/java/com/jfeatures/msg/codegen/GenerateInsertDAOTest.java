@@ -160,8 +160,8 @@ class GenerateInsertDAOTest {
         // Fixed: SQL uses named parameters with proper camelCase naming
         assertTrue(code.contains("INSERT INTO"));
         assertTrue(code.contains("customers"));
-        assertTrue(code.contains(": customerId"));  // Fixed: camelCase parameter names in SQL
-        assertTrue(code.contains(": customerName"));  // Fixed: camelCase parameter names in SQL
+        assertTrue(code.contains(":customerId"));
+        assertTrue(code.contains(":customerName"));
         assertTrue(code.contains("VALUES"));
     }
 
