@@ -23,6 +23,8 @@ import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -90,23 +92,31 @@ class SelectMicroserviceGeneratorTest {
         lenient().when(databaseConnection.dataSource()).thenReturn(dataSource);
     }
     
-    @Test
-    void generatesDtoAndDaoFromCallerProjection() throws Exception {
-        String sql = "SELECT shipment_code FROM shipments WHERE shipment_id = ?";
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "SELECT shipment_code FROM shipments WHERE shipment_id = ? | ''",
+        "WITH recent AS (SELECT shipment_code, shipment_id FROM shipments) "
+            + "SELECT shipment_code FROM recent WHERE shipment_id = ? | ;"
+    })
+    void generatesDtoAndDaoFromCallerProjection(String sql, String metadataPrefix) throws Exception {
         Connection connection = mock(Connection.class);
-        PreparedStatement statement = mock(PreparedStatement.class);
+        PreparedStatement columnsStatement = mock(PreparedStatement.class);
+        PreparedStatement parametersStatement = mock(PreparedStatement.class);
         ResultSetMetaData columns = mock(ResultSetMetaData.class);
         ParameterMetaData parameters = mock(ParameterMetaData.class);
         when(jdbcTemplate.getDataSource()).thenReturn(dataSource);
         when(dataSource.getConnection()).thenReturn(connection);
-        when(connection.prepareStatement(sql)).thenReturn(statement);
-        when(statement.getMetaData()).thenReturn(columns);
+        when(connection.prepareStatement(metadataPrefix + sql)).thenReturn(columnsStatement, parametersStatement);
+        if (!metadataPrefix.isEmpty()) {
+            when(connection.prepareStatement(sql)).thenReturn(parametersStatement);
+        }
+        when(columnsStatement.getMetaData()).thenReturn(columns);
         when(columns.getColumnCount()).thenReturn(1);
         when(columns.getColumnName(1)).thenReturn("shipment_code");
         when(columns.getColumnLabel(1)).thenReturn("shipment_code");
         when(columns.getColumnTypeName(1)).thenReturn("varchar");
         when(columns.getColumnClassName(1)).thenReturn(String.class.getName());
-        when(statement.getParameterMetaData()).thenReturn(parameters);
+        when(parametersStatement.getParameterMetaData()).thenReturn(parameters);
         when(parameters.getParameterCount()).thenReturn(1);
         when(parameters.getParameterType(1)).thenReturn(Types.INTEGER);
 
@@ -118,11 +128,46 @@ class SelectMicroserviceGeneratorTest {
             result.dtoFile().typeSpec.fieldSpecs.stream().map(field -> field.name).toList());
         assertTrue(result.daoFile().toString().contains("getString(\"shipment_code\")"));
         assertTrue(result.daoFile().toString().contains("shipments"));
-        verify(connection, times(2)).prepareStatement(sql);
-        verify(statement).getMetaData();
-        verify(statement).getParameterMetaData();
-        verify(statement, times(2)).close();
+        var preparation = inOrder(connection, columnsStatement, parametersStatement);
+        preparation.verify(connection).prepareStatement(metadataPrefix + sql);
+        preparation.verify(columnsStatement).getMetaData();
+        preparation.verify(columnsStatement).close();
+        preparation.verify(connection).prepareStatement(sql);
+        preparation.verify(parametersStatement).getParameterMetaData();
+        preparation.verify(parametersStatement).close();
         verify(connection, times(2)).close();
+        verifyNoMoreInteractions(columnsStatement, parametersStatement);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "SELECT shipment_code FROM shipments; SELECT shipment_id FROM shipments",
+        "SELECT FROM"
+    })
+    void rejectsInvalidSqlBeforeOpeningConnection(String sql) {
+        IllegalArgumentException exception = assertThrows(IllegalArgumentException.class,
+            () -> generator.generateSelectMicroservice(sql, "Shipment", databaseConnection));
+
+        assertEquals("A single SELECT statement is required", exception.getMessage());
+        verifyNoInteractions(dataSource);
+    }
+
+    @Test
+    void reportsMissingResultMetadataFromDriver() throws Exception {
+        String sql = "SELECT shipment_code FROM shipments";
+        Connection connection = mock(Connection.class);
+        PreparedStatement statement = mock(PreparedStatement.class);
+        when(jdbcTemplate.getDataSource()).thenReturn(dataSource);
+        when(dataSource.getConnection()).thenReturn(connection);
+        when(connection.prepareStatement(sql)).thenReturn(statement);
+        when(statement.getMetaData()).thenReturn(null);
+
+        IllegalStateException exception = assertThrows(IllegalStateException.class,
+            () -> generator.generateSelectMicroservice(sql, "Shipment", databaseConnection));
+
+        assertEquals("The provided SQL query does not describe any result columns", exception.getMessage());
+        verify(statement).close();
+        verify(connection).close();
         verifyNoMoreInteractions(statement);
     }
 
